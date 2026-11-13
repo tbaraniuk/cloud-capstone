@@ -1,0 +1,20 @@
+Description: Role with EC2 read-only access, assumable by identities of this account
+
+Parameters:
+  PolicyResources:
+    Type: String
+
+Resources:
+  ResourcesReadOnlyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: ec2-readonly-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Ref PolicyResources

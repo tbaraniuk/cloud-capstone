@@ -1,0 +1,8 @@
+# Deploy with `aws cloudformation package` first: it uploads network.yaml
+# to S3 and rewrites TemplateURL to the S3 URL.
+
+Resources:
+  Network:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: network.yaml

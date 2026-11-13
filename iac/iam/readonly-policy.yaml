@@ -1,0 +1,26 @@
+Description: Read-only access to EC2
+
+Resources:
+  ResourcesReadOnlyPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: ec2-readonly
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DescribeEc2
+            Effect: Allow
+            Action:
+              - ec2:DescribeInstances
+              - ec2:DescribeSecurityGroups
+              - ec2:DescribeVpcs
+              - ec2:DescribeSubnets
+              - ec2:DescribeInternetGateways
+              - ec2:DescribeNatGateways
+              - ec2:DescribeAddresses
+              - ec2:DescribeRouteTables
+            Resource: "*"
+
+Outputs:
+  PolicyResources:
+    Value: !Ref ResourcesReadOnlyPolicy

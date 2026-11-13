@@ -1,0 +1,22 @@
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Secrets and local credentials
+.env
+.env.*
+*.pem
+.aws/
+
+# CloudFormation build output (aws cloudformation package)
+packaged*.yaml
+
+# Course materials
+Capstone — milestones and requirements.*
+Cloud_Architectures_Syllabus_Draft.pdf
+
+# Claude Code local settings
+.claude/settings.local.json
