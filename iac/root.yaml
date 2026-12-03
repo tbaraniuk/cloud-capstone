@@ -1,8 +1,32 @@
-# Deploy with `aws cloudformation package` first: it uploads network.yaml
-# to S3 and rewrites TemplateURL to the S3 URL.
+# Deploy with `aws cloudformation package` first: it uploads the child
+# templates to S3 and rewrites TemplateURL to the S3 URL.
+
+Parameters:
+  ImageTag:
+    Type: String
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+  SshCidr:
+    Type: String
 
 Resources:
   Network:
     Type: AWS::CloudFormation::Stack
     Properties:
       TemplateURL: network.yaml
+
+  App:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: app.yaml
+      Parameters:
+        VpcId: !GetAtt Network.Outputs.VpcId
+        PublicSubnetId: !GetAtt Network.Outputs.PublicSubnetAId
+        PrivateSubnetId: !GetAtt Network.Outputs.PrivateSubnetAId
+        ImageTag: !Ref ImageTag
+        KeyName: !Ref KeyName
+        SshCidr: !Ref SshCidr
+
+Outputs:
+  BastionPublicIp:
+    Value: !GetAtt App.Outputs.BastionPublicIp

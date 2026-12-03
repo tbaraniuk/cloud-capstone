@@ -37,3 +37,9 @@
   EC2, S3, VPC, IaC, YAML, JSON. Expanding them is filler.
 - If a file uses many such terms, put a Glossary at the top instead,
   with the full name and a one-line description of each term.
+
+## Style of ADRs
+
+- Keep ADRs short and simple. Use plain words and short sentences.
+- Context says only why the decision is needed, in two or three
+  sentences. Details of each option go under that option.

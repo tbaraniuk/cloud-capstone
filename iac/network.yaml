@@ -5,6 +5,8 @@ Resources:
     Type: AWS::EC2::VPC
     Properties:
       CidrBlock: 10.0.0.0/16
+      # needed to mount EFS by its DNS name (ADR-0007)
+      EnableDnsHostnames: true
 
   InternetGateway:
     Type: AWS::EC2::InternetGateway
