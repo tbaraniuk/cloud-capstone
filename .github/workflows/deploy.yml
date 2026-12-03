@@ -1,0 +1,34 @@
+# Manual deploy of the root stack (button "Run workflow").
+# The AWS secrets are temporary: update them after each new lab session.
+name: Deploy
+
+on:
+  workflow_dispatch:
+
+# one deploy at a time
+concurrency: deploy
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      AWS_DEFAULT_REGION: us-east-1
+      BUCKET: capstone-cfn-templates-1
+    steps:
+      - uses: actions/checkout@v4
+      - run: aws s3api head-bucket --bucket "$BUCKET" || aws s3 mb "s3://$BUCKET"
+      - run: aws cloudformation package --template-file iac/root.yaml --s3-bucket "$BUCKET" --output-template-file packaged.yaml
+      - name: Deploy
+        run: |
+          params=(KeyName="${{ vars.KEY_NAME }}" SshCidr="${{ vars.SSH_CIDR }}")
+          # ImageTag only for a new stack: changing it later stops and starts the
+          # instances, and UserData does not run again. An existing stack keeps
+          # its value. The image of this commit must already be pushed by CI.
+          aws cloudformation describe-stacks --stack-name capstone >/dev/null 2>&1 || params+=(ImageTag="${{ github.sha }}")
+          aws cloudformation deploy --template-file packaged.yaml --stack-name capstone --parameter-overrides "${params[@]}"

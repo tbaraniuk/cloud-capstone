@@ -20,3 +20,7 @@ Cloud_Architectures_Syllabus_Draft.pdf
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Python
+__pycache__/
+.venv/

@@ -1,0 +1,181 @@
+# Coordinator, two shards, and a bastion on EC2 (ADR-0007).
+# Child stack of root.yaml.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  PublicSubnetId:
+    Type: AWS::EC2::Subnet::Id
+  PrivateSubnetId:
+    Type: AWS::EC2::Subnet::Id
+  ImageTag:
+    Type: String
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+  SshCidr:
+    # the only address range allowed to SSH to the bastion, e.g. 203.0.113.7/32
+    Type: String
+  AmiId:
+    # Amazon Linux 2023, us-east-1. Pinned: a new AMI replaces the instance,
+    # and a replacement cannot take a fixed IP that is still in use.
+    Type: AWS::EC2::Image::Id
+    Default: ami-0ba6f88277b01a779
+
+Resources:
+  # --- security groups ---
+  # Ingress rules are separate resources: the groups refer to each other.
+
+  BastionSecurityGroup: # also the client security group
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Bastion and clients of the coordinator
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - {CidrIp: !Ref SshCidr, IpProtocol: tcp, FromPort: 22, ToPort: 22}
+
+  CoordinatorSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Coordinator
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - {SourceSecurityGroupId: !Ref BastionSecurityGroup, IpProtocol: tcp, FromPort: 22, ToPort: 22}
+        - {SourceSecurityGroupId: !Ref BastionSecurityGroup, IpProtocol: tcp, FromPort: 8080, ToPort: 8080}
+
+  ShardSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Shards
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - {SourceSecurityGroupId: !Ref BastionSecurityGroup, IpProtocol: tcp, FromPort: 22, ToPort: 22}
+
+  CoordinatorFromShards:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref CoordinatorSecurityGroup
+      SourceSecurityGroupId: !Ref ShardSecurityGroup
+      IpProtocol: tcp
+      FromPort: 8080
+      ToPort: 8080
+
+  ShardFromCoordinator:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref ShardSecurityGroup
+      SourceSecurityGroupId: !Ref CoordinatorSecurityGroup
+      IpProtocol: tcp
+      FromPort: 8080
+      ToPort: 8080
+
+  FileSystemSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Coordinator disk
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - {SourceSecurityGroupId: !Ref CoordinatorSecurityGroup, IpProtocol: tcp, FromPort: 2049, ToPort: 2049}
+
+  # --- coordinator disk ---
+
+  FileSystem:
+    Type: AWS::EFS::FileSystem
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+
+  MountTarget:
+    Type: AWS::EFS::MountTarget
+    Properties:
+      FileSystemId: !Ref FileSystem
+      SubnetId: !Ref PrivateSubnetId
+      SecurityGroups: [!Ref FileSystemSecurityGroup]
+
+  # --- instances ---
+  # UserData runs only at the first boot. Its log on the instance:
+  # /var/log/cloud-init-output.log
+
+  Coordinator:
+    Type: AWS::EC2::Instance
+    DependsOn: MountTarget
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: t3.micro
+      KeyName: !Ref KeyName
+      SubnetId: !Ref PrivateSubnetId
+      PrivateIpAddress: 10.0.10.10
+      SecurityGroupIds: [!Ref CoordinatorSecurityGroup]
+      Tags: [{Key: Name, Value: capstone-coordinator}]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash -ex
+          dnf install -y docker nfs-utils
+          mkdir /data
+          echo "${FileSystem}.efs.${AWS::Region}.amazonaws.com:/ /data nfs4 nfsvers=4.1,hard,noresvport,_netdev 0 0" >> /etc/fstab
+          # the DNS name of a new mount target takes a while to appear
+          until mount /data; do sleep 10; done
+          # after a reboot Docker must not start before the disk is mounted
+          mkdir -p /etc/systemd/system/docker.service.d
+          printf '[Unit]\nRequiresMountsFor=/data\n' > /etc/systemd/system/docker.service.d/data.conf
+          systemctl daemon-reload
+          systemctl enable --now docker
+          docker run -d --name coordinator --restart unless-stopped -p 8080:8080 \
+            -v /data:/data -e TABLES_FILE=/data/tables.json -e SHARDS_FILE=/data/shards.json \
+            ghcr.io/tbaraniuk/cloud-capstone:${ImageTag} \
+            uvicorn capstone.coordinator:app --host 0.0.0.0 --port 8080
+
+  Shard1:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: t3.micro
+      KeyName: !Ref KeyName
+      SubnetId: !Ref PrivateSubnetId
+      PrivateIpAddress: 10.0.10.11
+      SecurityGroupIds: [!Ref ShardSecurityGroup]
+      Tags: [{Key: Name, Value: capstone-shard-1}]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash -ex
+          dnf install -y docker
+          systemctl enable --now docker
+          docker run -d --name shard --restart unless-stopped -p 8080:8080 \
+            -e COORDINATOR_URL=http://10.0.10.10:8080 -e SHARD_ADDRESS=http://10.0.10.11:8080 \
+            ghcr.io/tbaraniuk/cloud-capstone:${ImageTag} \
+            uvicorn capstone.shard:app --host 0.0.0.0 --port 8080
+
+  Shard2:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: t3.micro
+      KeyName: !Ref KeyName
+      SubnetId: !Ref PrivateSubnetId
+      PrivateIpAddress: 10.0.10.12
+      SecurityGroupIds: [!Ref ShardSecurityGroup]
+      Tags: [{Key: Name, Value: capstone-shard-2}]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash -ex
+          dnf install -y docker
+          systemctl enable --now docker
+          docker run -d --name shard --restart unless-stopped -p 8080:8080 \
+            -e COORDINATOR_URL=http://10.0.10.10:8080 -e SHARD_ADDRESS=http://10.0.10.12:8080 \
+            ghcr.io/tbaraniuk/cloud-capstone:${ImageTag} \
+            uvicorn capstone.shard:app --host 0.0.0.0 --port 8080
+
+  Bastion:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: t3.micro
+      KeyName: !Ref KeyName
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref PublicSubnetId
+          AssociatePublicIpAddress: true
+          GroupSet: [!Ref BastionSecurityGroup]
+      Tags: [{Key: Name, Value: capstone-bastion}]
+
+Outputs:
+  BastionPublicIp:
+    Value: !GetAtt Bastion.PublicIp

@@ -2,9 +2,19 @@
 name = "capstone"
 version = "0.1.0"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "fastapi>=0.165.0",
+    "httpx>=0.29.0",
+    "mmh3>=5.3.1",
+    "uvicorn>=0.55.0",
+]
 
 [dependency-groups]
 dev = [
     "cfn-lint>=1.60.0",
+    "pytest>=9.2.0",
 ]
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14"]
+build-backend = "uv_build"
