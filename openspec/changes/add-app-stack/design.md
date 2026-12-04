@@ -14,12 +14,13 @@ keeping shard data (M3).
 ## Decisions
 
 ADR-0007 fixes EC2, three instances, Docker with one image from ghcr.io,
-fixed private IPs, and EFS.
+fixed private IPs, and the coordinator files on the root disk.
 
 - **Instances:** three `t3.micro` in the private subnet. The containers
   start with `--restart unless-stopped`.
 - **UserData** installs Docker, pulls the image, and starts the container.
-  On the coordinator it also mounts EFS.
+- **Coordinator files** are in `/data` on the root disk. The sandbox denies
+  creating EFS (Elastic File System).
 - **Image tag** is a stack parameter. CI tags the image with the commit
   SHA. The workflow sets it only when it creates the stack: a change would
   stop and start the instances without running the new image.
@@ -41,13 +42,11 @@ fixed private IPs, and EFS.
 - **Client security group** is the group of the bastion. The coordinator
   allows it. *Alternative:* allow the whole VPC; then anything in the VPC
   could register a shard.
-- **EFS is deleted with the stack.** *Alternative:* `Retain`; a new stack
-  would not use the old disk without extra work.
-
 ## Risks / Trade-offs
 
-- [The sandbox may forbid EFS or something else that `--dry-run` did not
-  cover] → Deploy early. If EFS fails, revisit ADR-0007.
+- [The sandbox may forbid something that `--dry-run` did not cover] →
+  Deploy early.
+- [A replaced coordinator loses its files] → Accepted.
 - [A change of UserData does not run again on an existing instance] →
   Update over SSH. Revisit with CD.
 - [The address allowed for SSH may change] → Update the stack parameter.

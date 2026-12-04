@@ -1,6 +1,6 @@
 ## 1. Sandbox check
 
-- [ ] 1.1 Check that the sandbox allows EC2 and EFS; record the commands and results in `docs/`
+- [x] 1.1 Check that the sandbox allows EC2 and EFS; record the commands and results in `docs/`
 
 ## 2. Application
 
@@ -11,7 +11,7 @@
 ## 3. Templates
 
 - [x] 3.2 Set `EnableDnsHostnames` in `iac/network.yaml`; verify `cfn-lint` passes
-- [x] 3.3 Rewrite `iac/app.yaml` for EC2 (instances, bastion, security groups, EFS, UserData) and delete `iac/ecr.yaml`; verify `cfn-lint` passes
+- [x] 3.3 Rewrite `iac/app.yaml` for EC2 (instances, bastion, security groups, UserData) and delete `iac/ecr.yaml`; verify `cfn-lint` passes
 - [ ] 3.4 Pass the new parameters to the `App` stack in `iac/root.yaml`; verify the root stack deploys
 
 - [ ] 3.5 Add the manual deploy workflow; verify a run from GitHub deploys the root stack
