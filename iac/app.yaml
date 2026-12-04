@@ -68,35 +68,12 @@ Resources:
       FromPort: 8080
       ToPort: 8080
 
-  FileSystemSecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Properties:
-      GroupDescription: Coordinator disk
-      VpcId: !Ref VpcId
-      SecurityGroupIngress:
-        - {SourceSecurityGroupId: !Ref CoordinatorSecurityGroup, IpProtocol: tcp, FromPort: 2049, ToPort: 2049}
-
-  # --- coordinator disk ---
-
-  FileSystem:
-    Type: AWS::EFS::FileSystem
-    DeletionPolicy: Delete
-    UpdateReplacePolicy: Delete
-
-  MountTarget:
-    Type: AWS::EFS::MountTarget
-    Properties:
-      FileSystemId: !Ref FileSystem
-      SubnetId: !Ref PrivateSubnetId
-      SecurityGroups: [!Ref FileSystemSecurityGroup]
-
   # --- instances ---
   # UserData runs only at the first boot. Its log on the instance:
   # /var/log/cloud-init-output.log
 
   Coordinator:
     Type: AWS::EC2::Instance
-    DependsOn: MountTarget
     Properties:
       ImageId: !Ref AmiId
       InstanceType: t3.micro
@@ -108,15 +85,9 @@ Resources:
       UserData:
         Fn::Base64: !Sub |
           #!/bin/bash -ex
-          dnf install -y docker nfs-utils
+          dnf install -y docker
+          # coordinator files: on the root disk, lost if the instance is replaced
           mkdir /data
-          echo "${FileSystem}.efs.${AWS::Region}.amazonaws.com:/ /data nfs4 nfsvers=4.1,hard,noresvport,_netdev 0 0" >> /etc/fstab
-          # the DNS name of a new mount target takes a while to appear
-          until mount /data; do sleep 10; done
-          # after a reboot Docker must not start before the disk is mounted
-          mkdir -p /etc/systemd/system/docker.service.d
-          printf '[Unit]\nRequiresMountsFor=/data\n' > /etc/systemd/system/docker.service.d/data.conf
-          systemctl daemon-reload
           systemctl enable --now docker
           docker run -d --name coordinator --restart unless-stopped -p 8080:8080 \
             -v /data:/data -e TABLES_FILE=/data/tables.json -e SHARDS_FILE=/data/shards.json \

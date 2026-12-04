@@ -24,3 +24,10 @@ aws iam list-roles --query "Roles[?contains(to_string(AssumeRolePolicyDocument),
 Результат: `[]`. Ролі, якій довіряє `ecs-tasks.amazonaws.com`, немає.
 
 `aws iam list-roles` також не показує `AWSServiceRoleForECS`.
+
+## EC2 і EFS
+
+- `aws ec2 run-instances --dry-run` (`t3.micro`): дозволено. Під час deploy
+  стека `capstone` instances справді створилися.
+- Deploy стека `capstone`: `FileSystem` отримав `AccessDenied` на
+  `elasticfilesystem:CreateFileSystem`. Створювати EFS не можна.

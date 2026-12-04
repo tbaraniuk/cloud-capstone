@@ -27,7 +27,9 @@ How we run it:
 - UserData pulls the public image from ghcr.io (GitHub Container
   Registry).
 - Instances have fixed private IPs. A shard registers by IP.
-- The coordinator files are stored on EFS (Elastic File System).
+- The coordinator files are stored on the root disk of its instance. We
+  first chose EFS (Elastic File System), but the sandbox denies
+  `elasticfilesystem:CreateFileSystem`.
 
 ## Considered options
 
@@ -73,4 +75,4 @@ ECS runs the containers, and AWS provides the servers under them.
 - We install the code and restart failed processes ourselves.
 - Deploying a new version needs its own mechanism.
 - A replaced shard keeps its address and loses its data.
-- Not verified: that the sandbox allows creating EFS.
+- A replaced coordinator loses the tables and the list of shards.
