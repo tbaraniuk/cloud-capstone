@@ -4,10 +4,6 @@
 Parameters:
   ImageTag:
     Type: String
-  KeyName:
-    Type: AWS::EC2::KeyPair::KeyName
-  SshCidr:
-    Type: String
 
 Resources:
   Network:
@@ -21,16 +17,17 @@ Resources:
       TemplateURL: app.yaml
       Parameters:
         VpcId: !GetAtt Network.Outputs.VpcId
-        PublicSubnetId: !GetAtt Network.Outputs.PublicSubnetAId
         PrivateSubnetId: !GetAtt Network.Outputs.PrivateSubnetAId
         ImageTag: !Ref ImageTag
-        KeyName: !Ref KeyName
-        SshCidr: !Ref SshCidr
 
 Outputs:
-  BastionPublicIp:
-    Value: !GetAtt App.Outputs.BastionPublicIp
+  ClusterName:
+    Value: !GetAtt App.Outputs.ClusterName
+  ClientTaskDefinitionArn:
+    Value: !GetAtt App.Outputs.ClientTaskDefinitionArn
   PrivateSubnetId:
     Value: !GetAtt Network.Outputs.PrivateSubnetAId
   ClientSecurityGroupId:
     Value: !GetAtt App.Outputs.ClientSecurityGroupId
+  CoordinatorUrl:
+    Value: !GetAtt App.Outputs.CoordinatorUrl

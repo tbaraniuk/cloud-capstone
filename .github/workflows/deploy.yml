@@ -1,5 +1,5 @@
 # Manual deploy of the root stack (button "Run workflow").
-# The AWS secrets are temporary: update them after each new lab session.
+# AWS access uses the long-lived access key of the IAM user for CI (GitHub secrets).
 name: Deploy
 
 on:
@@ -15,20 +15,15 @@ jobs:
     permissions:
       contents: read
     env:
-      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
-      AWS_DEFAULT_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_KEY }}
+      AWS_DEFAULT_REGION: eu-north-1
       BUCKET: capstone-cfn-templates-1
     steps:
       - uses: actions/checkout@v4
       - run: aws s3api head-bucket --bucket "$BUCKET" || aws s3 mb "s3://$BUCKET"
       - run: aws cloudformation package --template-file iac/root.yaml --s3-bucket "$BUCKET" --output-template-file packaged.yaml
+      # A new tag makes ECS replace the tasks. The image of this commit must
+      # already be pushed by CI.
       - name: Deploy
-        run: |
-          params=(KeyName="${{ vars.KEY_NAME }}" SshCidr="${{ vars.SSH_CIDR }}")
-          # ImageTag only for a new stack: changing it later stops and starts the
-          # instances, and UserData does not run again. An existing stack keeps
-          # its value. The image of this commit must already be pushed by CI.
-          aws cloudformation describe-stacks --stack-name capstone >/dev/null 2>&1 || params+=(ImageTag="${{ github.sha }}")
-          aws cloudformation deploy --template-file packaged.yaml --stack-name capstone --parameter-overrides "${params[@]}"
+        run: aws cloudformation deploy --template-file packaged.yaml --stack-name capstone --capabilities CAPABILITY_IAM --parameter-overrides ImageTag="${{ github.sha }}"
