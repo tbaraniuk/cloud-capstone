@@ -1,37 +1,34 @@
-# Coordinator, two shards, and a bastion on EC2 (ADR-0007).
-# Child stack of root.yaml.
+# Coordinator and two shards on ECS Fargate, with EFS and Cloud Map
+# (change move-to-ecs-fargate). Child stack of root.yaml.
 
 Parameters:
   VpcId:
     Type: AWS::EC2::VPC::Id
-  PublicSubnetId:
-    Type: AWS::EC2::Subnet::Id
   PrivateSubnetId:
     Type: AWS::EC2::Subnet::Id
   ImageTag:
     Type: String
-  KeyName:
-    Type: AWS::EC2::KeyPair::KeyName
-  SshCidr:
-    # the only address range allowed to SSH to the bastion, e.g. 203.0.113.7/32
+  NamespaceName:
+    # private DNS names: <service>.<NamespaceName>
     Type: String
-  AmiId:
-    # Amazon Linux 2023, us-east-1. Pinned: a new AMI replaces the instance,
-    # and a replacement cannot take a fixed IP that is still in use.
-    Type: AWS::EC2::Image::Id
-    Default: ami-0ba6f88277b01a779
+    Default: capstone.local
+  Cpu:
+    # recorded with the benchmark results; must be a valid Fargate pair with Memory
+    Type: String
+    Default: "512"
+  Memory:
+    Type: String
+    Default: "1024"
 
 Resources:
   # --- security groups ---
   # Ingress rules are separate resources: the groups refer to each other.
 
-  BastionSecurityGroup: # also the client security group
+  ClientSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: Bastion and clients of the coordinator
+      GroupDescription: Clients of the coordinator
       VpcId: !Ref VpcId
-      SecurityGroupIngress:
-        - {CidrIp: !Ref SshCidr, IpProtocol: tcp, FromPort: 22, ToPort: 22}
 
   CoordinatorSecurityGroup:
     Type: AWS::EC2::SecurityGroup
@@ -39,16 +36,13 @@ Resources:
       GroupDescription: Coordinator
       VpcId: !Ref VpcId
       SecurityGroupIngress:
-        - {SourceSecurityGroupId: !Ref BastionSecurityGroup, IpProtocol: tcp, FromPort: 22, ToPort: 22}
-        - {SourceSecurityGroupId: !Ref BastionSecurityGroup, IpProtocol: tcp, FromPort: 8080, ToPort: 8080}
+        - {SourceSecurityGroupId: !Ref ClientSecurityGroup, IpProtocol: tcp, FromPort: 8080, ToPort: 8080}
 
   ShardSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
       GroupDescription: Shards
       VpcId: !Ref VpcId
-      SecurityGroupIngress:
-        - {SourceSecurityGroupId: !Ref BastionSecurityGroup, IpProtocol: tcp, FromPort: 22, ToPort: 22}
 
   CoordinatorFromShards:
     Type: AWS::EC2::SecurityGroupIngress
@@ -68,87 +62,299 @@ Resources:
       FromPort: 8080
       ToPort: 8080
 
-  # --- instances ---
-  # UserData runs only at the first boot. Its log on the instance:
-  # /var/log/cloud-init-output.log
+  # --- storage of the coordinator ---
+  # NFS (Network File System) on port 2049, only from the coordinator.
 
-  Coordinator:
-    Type: AWS::EC2::Instance
+  FileSystemSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
     Properties:
-      ImageId: !Ref AmiId
-      InstanceType: t3.micro
-      KeyName: !Ref KeyName
+      GroupDescription: EFS of the coordinator
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - {SourceSecurityGroupId: !Ref CoordinatorSecurityGroup, IpProtocol: tcp, FromPort: 2049, ToPort: 2049}
+
+  FileSystem:
+    Type: AWS::EFS::FileSystem
+    Properties:
+      Encrypted: true
+
+  FileSystemMountTarget:
+    Type: AWS::EFS::MountTarget
+    Properties:
+      FileSystemId: !Ref FileSystem
       SubnetId: !Ref PrivateSubnetId
-      PrivateIpAddress: 10.0.10.10
-      SecurityGroupIds: [!Ref CoordinatorSecurityGroup]
-      Tags: [{Key: Name, Value: capstone-coordinator}]
-      UserData:
-        Fn::Base64: !Sub |
-          #!/bin/bash -ex
-          dnf install -y docker
-          # coordinator files: on the root disk, lost if the instance is replaced
-          mkdir /data
-          systemctl enable --now docker
-          docker run -d --name coordinator --restart unless-stopped -p 8080:8080 \
-            -v /data:/data -e TABLES_FILE=/data/tables.json -e SHARDS_FILE=/data/shards.json \
-            ghcr.io/tbaraniuk/cloud-capstone:${ImageTag} \
-            uvicorn capstone.coordinator:app --host 0.0.0.0 --port 8080
+      SecurityGroups: [!Ref FileSystemSecurityGroup]
 
-  Shard1:
-    Type: AWS::EC2::Instance
+  # Every file operation of the coordinator runs as this user, in this directory.
+  CoordinatorAccessPoint:
+    Type: AWS::EFS::AccessPoint
     Properties:
-      ImageId: !Ref AmiId
-      InstanceType: t3.micro
-      KeyName: !Ref KeyName
-      SubnetId: !Ref PrivateSubnetId
-      PrivateIpAddress: 10.0.10.11
-      SecurityGroupIds: [!Ref ShardSecurityGroup]
-      Tags: [{Key: Name, Value: capstone-shard-1}]
-      UserData:
-        Fn::Base64: !Sub |
-          #!/bin/bash -ex
-          dnf install -y docker
-          systemctl enable --now docker
-          docker run -d --name shard --restart unless-stopped -p 8080:8080 \
-            -e COORDINATOR_URL=http://10.0.10.10:8080 -e SHARD_ADDRESS=http://10.0.10.11:8080 \
-            ghcr.io/tbaraniuk/cloud-capstone:${ImageTag} \
-            uvicorn capstone.shard:app --host 0.0.0.0 --port 8080
+      FileSystemId: !Ref FileSystem
+      PosixUser: {Uid: "1000", Gid: "1000"}
+      RootDirectory:
+        Path: /coordinator
+        CreationInfo: {OwnerUid: "1000", OwnerGid: "1000", Permissions: "755"}
 
-  Shard2:
-    Type: AWS::EC2::Instance
-    Properties:
-      ImageId: !Ref AmiId
-      InstanceType: t3.micro
-      KeyName: !Ref KeyName
-      SubnetId: !Ref PrivateSubnetId
-      PrivateIpAddress: 10.0.10.12
-      SecurityGroupIds: [!Ref ShardSecurityGroup]
-      Tags: [{Key: Name, Value: capstone-shard-2}]
-      UserData:
-        Fn::Base64: !Sub |
-          #!/bin/bash -ex
-          dnf install -y docker
-          systemctl enable --now docker
-          docker run -d --name shard --restart unless-stopped -p 8080:8080 \
-            -e COORDINATOR_URL=http://10.0.10.10:8080 -e SHARD_ADDRESS=http://10.0.10.12:8080 \
-            ghcr.io/tbaraniuk/cloud-capstone:${ImageTag} \
-            uvicorn capstone.shard:app --host 0.0.0.0 --port 8080
+  # --- service discovery ---
+  # ECS adds the IP of a task to the name when it starts, and removes it when it stops.
 
-  Bastion:
-    Type: AWS::EC2::Instance
+  Namespace:
+    Type: AWS::ServiceDiscovery::PrivateDnsNamespace
     Properties:
-      ImageId: !Ref AmiId
-      InstanceType: t3.micro
-      KeyName: !Ref KeyName
-      NetworkInterfaces:
-        - DeviceIndex: "0"
-          SubnetId: !Ref PublicSubnetId
-          AssociatePublicIpAddress: true
-          GroupSet: [!Ref BastionSecurityGroup]
-      Tags: [{Key: Name, Value: capstone-bastion}]
+      Name: !Ref NamespaceName
+      Vpc: !Ref VpcId
+
+  CoordinatorDiscovery:
+    Type: AWS::ServiceDiscovery::Service
+    Properties:
+      Name: coordinator
+      NamespaceId: !GetAtt Namespace.Id
+      DnsConfig:
+        RoutingPolicy: MULTIVALUE
+        DnsRecords: [{Type: A, TTL: 10}]
+      HealthCheckCustomConfig: {FailureThreshold: 1}
+
+  Shard1Discovery:
+    Type: AWS::ServiceDiscovery::Service
+    Properties:
+      Name: shard-1
+      NamespaceId: !GetAtt Namespace.Id
+      DnsConfig:
+        RoutingPolicy: MULTIVALUE
+        DnsRecords: [{Type: A, TTL: 10}]
+      HealthCheckCustomConfig: {FailureThreshold: 1}
+
+  Shard2Discovery:
+    Type: AWS::ServiceDiscovery::Service
+    Properties:
+      Name: shard-2
+      NamespaceId: !GetAtt Namespace.Id
+      DnsConfig:
+        RoutingPolicy: MULTIVALUE
+        DnsRecords: [{Type: A, TTL: 10}]
+      HealthCheckCustomConfig: {FailureThreshold: 1}
+
+  # --- cluster, logs, roles ---
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /capstone/app
+      RetentionInDays: 7
+
+  # Fargate itself pulls the image and writes the logs, with this role.
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  # The code of the containers calls no AWS API. ECS Exec needs this role to open a shell.
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ecs-exec
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                Resource: "*"
+
+  # --- coordinator ---
+
+  CoordinatorTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: capstone-coordinator
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
+      Cpu: !Ref Cpu
+      Memory: !Ref Memory
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      Volumes:
+        - Name: data
+          EFSVolumeConfiguration:
+            FilesystemId: !Ref FileSystem
+            TransitEncryption: ENABLED
+            AuthorizationConfig: {AccessPointId: !Ref CoordinatorAccessPoint, IAM: DISABLED}
+      ContainerDefinitions:
+        - Name: coordinator
+          Image: !Sub ghcr.io/tbaraniuk/cloud-capstone:${ImageTag}
+          Command: [uvicorn, "capstone.coordinator:app", --host, 0.0.0.0, --port, "8080"]
+          PortMappings: [{ContainerPort: 8080}]
+          Environment:
+            - {Name: TABLES_FILE, Value: /data/tables.json}
+            - {Name: SHARDS_FILE, Value: /data/shards.json}
+          MountPoints: [{SourceVolume: data, ContainerPath: /data}]
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: coordinator
+
+  # The old task stops before the new one starts: two coordinators must not
+  # write the same files.
+  CoordinatorService:
+    Type: AWS::ECS::Service
+    DependsOn: FileSystemMountTarget
+    Properties:
+      Cluster: !Ref Cluster
+      LaunchType: FARGATE
+      DesiredCount: 1
+      TaskDefinition: !Ref CoordinatorTaskDefinition
+      EnableExecuteCommand: true
+      DeploymentConfiguration: {MinimumHealthyPercent: 0, MaximumPercent: 100}
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: [!Ref PrivateSubnetId]
+          SecurityGroups: [!Ref CoordinatorSecurityGroup]
+      ServiceRegistries: [{RegistryArn: !GetAtt CoordinatorDiscovery.Arn}]
+
+  # --- shards ---
+  # A shard keeps its rows in memory, so a replaced task starts empty (until M3).
+
+  Shard1TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: capstone-shard-1
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
+      Cpu: !Ref Cpu
+      Memory: !Ref Memory
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: shard
+          Image: !Sub ghcr.io/tbaraniuk/cloud-capstone:${ImageTag}
+          Command: [uvicorn, "capstone.shard:app", --host, 0.0.0.0, --port, "8080"]
+          PortMappings: [{ContainerPort: 8080}]
+          Environment:
+            - {Name: COORDINATOR_URL, Value: !Sub "http://coordinator.${NamespaceName}:8080"}
+            - {Name: SHARD_ADDRESS, Value: !Sub "http://shard-1.${NamespaceName}:8080"}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: shard-1
+
+  Shard1Service:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref Cluster
+      LaunchType: FARGATE
+      DesiredCount: 1
+      TaskDefinition: !Ref Shard1TaskDefinition
+      EnableExecuteCommand: true
+      DeploymentConfiguration: {MinimumHealthyPercent: 0, MaximumPercent: 100}
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: [!Ref PrivateSubnetId]
+          SecurityGroups: [!Ref ShardSecurityGroup]
+      ServiceRegistries: [{RegistryArn: !GetAtt Shard1Discovery.Arn}]
+
+  Shard2TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: capstone-shard-2
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
+      Cpu: !Ref Cpu
+      Memory: !Ref Memory
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: shard
+          Image: !Sub ghcr.io/tbaraniuk/cloud-capstone:${ImageTag}
+          Command: [uvicorn, "capstone.shard:app", --host, 0.0.0.0, --port, "8080"]
+          PortMappings: [{ContainerPort: 8080}]
+          Environment:
+            - {Name: COORDINATOR_URL, Value: !Sub "http://coordinator.${NamespaceName}:8080"}
+            - {Name: SHARD_ADDRESS, Value: !Sub "http://shard-2.${NamespaceName}:8080"}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: shard-2
+
+  Shard2Service:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref Cluster
+      LaunchType: FARGATE
+      DesiredCount: 1
+      TaskDefinition: !Ref Shard2TaskDefinition
+      EnableExecuteCommand: true
+      DeploymentConfiguration: {MinimumHealthyPercent: 0, MaximumPercent: 100}
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: [!Ref PrivateSubnetId]
+          SecurityGroups: [!Ref ShardSecurityGroup]
+      ServiceRegistries: [{RegistryArn: !GetAtt Shard2Discovery.Arn}]
+
+  # --- client ---
+  # Not a service: start it with `aws ecs run-task --enable-execute-command`,
+  # then open a shell in it with `aws ecs execute-command`. The image has no
+  # curl; use python.
+
+  ClientTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: capstone-client
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
+      Cpu: "256"
+      Memory: "512"
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: client
+          Image: !Sub ghcr.io/tbaraniuk/cloud-capstone:${ImageTag}
+          Command: [sleep, infinity]
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: client
 
 Outputs:
-  BastionPublicIp:
-    Value: !GetAtt Bastion.PublicIp
+  ClusterName:
+    Value: !Ref Cluster
+  ClientTaskDefinitionArn:
+    Value: !Ref ClientTaskDefinition
   ClientSecurityGroupId:
-    Value: !Ref BastionSecurityGroup
+    Value: !Ref ClientSecurityGroup
+  CoordinatorUrl:
+    Value: !Sub "http://coordinator.${NamespaceName}:8080"
