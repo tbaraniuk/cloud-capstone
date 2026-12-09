@@ -10,9 +10,13 @@ dependencies = [
 ]
 
 [dependency-groups]
+benchmark = [
+    "locust>=2.48.0",
+]
 dev = [
     "cfn-lint>=1.60.0",
     "pytest>=9.2.0",
+    {include-group = "benchmark"},
 ]
 
 [build-system]

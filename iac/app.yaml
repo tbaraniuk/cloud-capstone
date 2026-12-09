@@ -150,3 +150,5 @@ Resources:
 Outputs:
   BastionPublicIp:
     Value: !GetAtt Bastion.PublicIp
+  ClientSecurityGroupId:
+    Value: !Ref BastionSecurityGroup

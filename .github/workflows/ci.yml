@@ -20,7 +20,7 @@ jobs:
       - run: uv sync --locked
       - run: uv run pytest
       # warnings do not fail: root.yaml has local TemplateURL paths (W3002)
-      - run: uv run cfn-lint --non-zero-exit-code error iac/root.yaml iac/network.yaml iac/app.yaml iac/iam/*.yaml
+      - run: uv run cfn-lint --non-zero-exit-code error iac/root.yaml iac/network.yaml iac/app.yaml iac/benchmark.yaml iac/iam/*.yaml
 
   image:
     needs: test
@@ -38,3 +38,6 @@ jobs:
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker push "$IMAGE"
+      - run: docker build -f benchmark/Dockerfile -t "$IMAGE-benchmark" .
+      - if: github.event_name == 'push'
+        run: docker push "$IMAGE-benchmark"

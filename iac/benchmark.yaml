@@ -1,0 +1,69 @@
+# One-off Locust runner on Fargate. Deploy it separately from `capstone`, in
+# the same account and region, and delete it after the runs.
+# Run a task in the private subnet and in the client security group (the
+# coordinator allows port 8080 only from that group). Both IDs are outputs of
+# the `capstone` stack. --overrides replaces the command of the task definition:
+#   aws ecs run-task --cluster capstone-benchmark --task-definition capstone-benchmark \
+#     --launch-type FARGATE --network-configuration \
+#     "awsvpcConfiguration={subnets=[<PrivateSubnetId>],securityGroups=[<ClientSecurityGroupId>]}"
+
+Parameters:
+  ImageUri:
+    Type: String
+  CoordinatorUrl:
+    Type: String
+    Default: http://10.0.10.10:8080
+  Cpu:
+    # recorded with the results; must be a valid Fargate pair with Memory
+    Type: String
+    Default: "1024"
+  Memory:
+    Type: String
+    Default: "2048"
+
+Resources:
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /capstone/benchmark
+      RetentionInDays: 7
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: capstone-benchmark
+
+  # Fargate itself pulls the image and writes the logs, with this role.
+  # The container calls no AWS API, so there is no task role.
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: capstone-benchmark
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: !Ref Cpu
+      Memory: !Ref Memory
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: locust
+          Image: !Ref ImageUri
+          # a short default run, enough to see the summary in the logs
+          Command: [locust, -f, locustfile.py, WorkloadA, --host, !Ref CoordinatorUrl, --headless, -u, "1", -r, "100", -t, 10s]
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: locust
