@@ -20,9 +20,14 @@ jobs:
       AWS_DEFAULT_REGION: eu-north-1
     steps:
       - uses: actions/checkout@v4
-      # bucket names are unique across all AWS accounts
-      - run: echo "BUCKET=capstone-cfn-templates-$(aws sts get-caller-identity --query Account --output text)" >> "$GITHUB_ENV"
-      - run: aws s3api head-bucket --bucket "$BUCKET" || aws s3 mb "s3://$BUCKET"
+      # Bucket names are unique across all AWS accounts, and the account ID is
+      # not secret. --expected-bucket-owner stops the deploy from uploading
+      # templates to a bucket that another account created under this name.
+      - run: |
+          account=$(aws sts get-caller-identity --query Account --output text)
+          echo "ACCOUNT=$account" >> "$GITHUB_ENV"
+          echo "BUCKET=capstone-cfn-templates-$account" >> "$GITHUB_ENV"
+      - run: aws s3api head-bucket --bucket "$BUCKET" --expected-bucket-owner "$ACCOUNT" || aws s3 mb "s3://$BUCKET"
       - run: aws cloudformation package --template-file iac/root.yaml --s3-bucket "$BUCKET" --output-template-file packaged.yaml
       # A new tag makes ECS replace the tasks. The image of this commit must
       # already be pushed by CI.
