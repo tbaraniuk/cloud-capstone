@@ -18,12 +18,25 @@ jobs:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_KEY }}
       AWS_DEFAULT_REGION: eu-north-1
-      BUCKET: capstone-cfn-templates-1
     steps:
       - uses: actions/checkout@v4
+      # bucket names are unique across all AWS accounts
+      - run: echo "BUCKET=capstone-cfn-templates-$(aws sts get-caller-identity --query Account --output text)" >> "$GITHUB_ENV"
       - run: aws s3api head-bucket --bucket "$BUCKET" || aws s3 mb "s3://$BUCKET"
       - run: aws cloudformation package --template-file iac/root.yaml --s3-bucket "$BUCKET" --output-template-file packaged.yaml
       # A new tag makes ECS replace the tasks. The image of this commit must
       # already be pushed by CI.
       - name: Deploy
         run: aws cloudformation deploy --template-file packaged.yaml --stack-name capstone --capabilities CAPABILITY_IAM --parameter-overrides ImageTag="${{ github.sha }}"
+      # A failed create leaves the stack in ROLLBACK_COMPLETE, and the next
+      # deploy cannot update it. A failed update rolls back to the working
+      # stack, which must stay.
+      - name: Delete a stack that failed to create
+        if: failure()
+        run: |
+          status=$(aws cloudformation describe-stacks --stack-name capstone --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)
+          case "$status" in
+            ROLLBACK_COMPLETE|CREATE_FAILED)
+              aws cloudformation delete-stack --stack-name capstone
+              aws cloudformation wait stack-delete-complete --stack-name capstone ;;
+          esac
