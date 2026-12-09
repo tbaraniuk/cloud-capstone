@@ -30,3 +30,7 @@ Resources:
 Outputs:
   BastionPublicIp:
     Value: !GetAtt App.Outputs.BastionPublicIp
+  PrivateSubnetId:
+    Value: !GetAtt Network.Outputs.PrivateSubnetAId
+  ClientSecurityGroupId:
+    Value: !GetAtt App.Outputs.ClientSecurityGroupId
