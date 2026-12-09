@@ -12,7 +12,7 @@ Parameters:
     Type: String
   CoordinatorUrl:
     Type: String
-    Default: http://10.0.10.10:8080
+    Default: http://coordinator.capstone.local:8080
   Cpu:
     # recorded with the results; must be a valid Fargate pair with Memory
     Type: String
