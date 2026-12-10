@@ -19,17 +19,17 @@ def put(key, record):
 
 
 def test_put_get_exists_delete():
-    assert client.post("/exists", json=KEY).json() == {"exists": False}
-    assert client.post("/get", json=KEY).status_code == 404
+    assert client.post("/exists", json=KEY).json()["exists"] is False
+    assert client.post("/get", json=KEY).json()["record"] is None  # 200: "not found" has an offset
 
     put(KEY, {"name": "Ann"})
     put(KEY, {"name": "Bob"})  # replaces
-    assert client.post("/exists", json=KEY).json() == {"exists": True}
-    assert client.post("/get", json=KEY).json() == {"record": {"name": "Bob"}}
+    assert client.post("/exists", json=KEY).json()["exists"] is True
+    assert client.post("/get", json=KEY).json()["record"] == {"name": "Bob"}
 
     assert client.post("/delete", json=KEY).status_code == 200
     assert client.post("/delete", json=KEY).status_code == 200  # missing is fine
-    assert client.post("/get", json=KEY).status_code == 404
+    assert client.post("/get", json=KEY).json()["record"] is None
 
 
 def test_invalid_body_is_400():
@@ -40,8 +40,8 @@ def test_same_key_in_two_tables_does_not_collide():
     other = KEY | {"table": "orders"}
     put(KEY, {"n": 1})
     put(other, {"n": 2})
-    assert client.post("/get", json=KEY).json() == {"record": {"n": 1}}
-    assert client.post("/get", json=other).json() == {"record": {"n": 2}}
+    assert client.post("/get", json=KEY).json()["record"] == {"n": 1}
+    assert client.post("/get", json=other).json()["record"] == {"n": 2}
 
 
 def test_scan_returns_every_row_as_one_line():

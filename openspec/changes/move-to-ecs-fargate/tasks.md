@@ -1,6 +1,6 @@
 ## 1. Account check
 
-- [ ] 1.1 Check that the account allows ECS, EFS, Cloud Map, and creating the two roles in eu-north-1; record the commands and results in `docs/`
+- [x] 1.1 Check that the account allows ECS, EFS, Cloud Map, and creating the two roles in eu-north-1; record the commands and results in `docs/`
 - [ ] 1.2 Extend the policies of the CI user with ECS, EFS, Cloud Map, CloudWatch Logs, `iam:PassRole`, and `iam:CreateServiceLinkedRole` (the account has no `AWSServiceRoleForECS` yet); verify with a read call of each service using the CI profile
 
 ## 2. Templates
@@ -17,11 +17,11 @@
 ## 3. Deploy workflow
 
 - [ ] 3.1 In `.github/workflows/deploy.yml`, drop `KEY_NAME` and `SSH_CIDR` and pass `github.sha` as `ImageTag` on every run; verify a run from GitHub deploys the root stack
-- [ ] 3.2 Delete the variables `KEY_NAME` and `SSH_CIDR` from the repository; verify `gh variable list` does not show them
+- [x] 3.2 Delete the variables `KEY_NAME` and `SSH_CIDR` from the repository; verify `gh variable list` does not show them
 
 ## 4. Verification
 
-- [ ] 4.1 Verify one coordinator task and two shard tasks run, and both shards are registered
+- [x] 4.1 Verify one coordinator task and two shard tasks run, and both shards are registered
 - [ ] 4.2 Start the client task, open a shell with ECS Exec, register a table, and create and read records; verify both shards hold records
 - [ ] 4.3 From the client task, connect to the service port of a shard; verify the connection is not established
 - [ ] 4.4 Stop the coordinator task; verify ECS starts a new one, the table remains, and the set of shards is unchanged

@@ -1,0 +1,166 @@
+# Dashboard and alarms for the metrics of the nodes (ADR-0012, add-dashboard-alerts).
+# The nodes write the metrics as EMF lines to the log group, so CloudWatch makes
+# them from the logs and no permission is needed for the tasks.
+#
+# The node alarms name the nodes of the app stack that run now: the coordinator
+# and the two standalone shards. When replicas are deployed (add-replication),
+# the `role` of a shard changes to `leader` or `follower`, so these alarms must
+# be changed with that deploy.
+
+Parameters:
+  LatencyP99Threshold:
+    # the p99 SLO of ADR-0013
+    Type: Number
+    Default: 500
+    Description: p99 latency of the coordinator, in milliseconds
+  LagThreshold:
+    Type: Number
+    Default: 50
+    Description: Replication lag of a shard, in log entries
+  Periods:
+    Type: Number
+    Default: 3
+    Description: One-minute periods in a row that the latency or the lag must stay above the threshold
+
+Resources:
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: capstone-alarms
+
+  # No data for two one-minute periods in a row means the node is down (ADR-0012).
+  CoordinatorDownAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: capstone-node-down-coordinator
+      Namespace: Capstone
+      MetricName: Heartbeat
+      Dimensions: [{Name: role, Value: coordinator}, {Name: shard, Value: "-"}]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  Shard1DownAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: capstone-node-down-shard-1
+      Namespace: Capstone
+      MetricName: Heartbeat
+      Dimensions: [{Name: role, Value: standalone}, {Name: shard, Value: shard-1}]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  Shard2DownAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: capstone-node-down-shard-2
+      Namespace: Capstone
+      MetricName: Heartbeat
+      Dimensions: [{Name: role, Value: standalone}, {Name: shard, Value: shard-2}]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  # No requests means no latency data, which is not a failure.
+  CoordinatorLatencyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: capstone-coordinator-p99-latency
+      Namespace: Capstone
+      MetricName: Latency
+      Dimensions: [{Name: role, Value: coordinator}, {Name: shard, Value: "-"}]
+      ExtendedStatistic: p99
+      Period: 60
+      EvaluationPeriods: !Ref Periods
+      Threshold: !Ref LatencyP99Threshold
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  # Only a leader writes ReplicationLag. Without replicas there is no data, and the alarm stays in INSUFFICIENT_DATA.
+  Shard1LagAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: capstone-replication-lag-shard-1
+      Namespace: Capstone
+      MetricName: ReplicationLag
+      Dimensions: [{Name: role, Value: leader}, {Name: shard, Value: shard-1}]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: !Ref Periods
+      Threshold: !Ref LagThreshold
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  Shard2LagAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: capstone-replication-lag-shard-2
+      Namespace: Capstone
+      MetricName: ReplicationLag
+      Dimensions: [{Name: role, Value: leader}, {Name: shard, Value: shard-2}]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: !Ref Periods
+      Threshold: !Ref LagThreshold
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  # SEARCH finds every node, so a node that is added later appears without a change here.
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: capstone
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {"type": "metric", "x": 0, "y": 0, "width": 12, "height": 6, "properties": {
+              "title": "Cluster health (Heartbeat per node)", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60,
+              "metrics": [[{"expression": "SEARCH('{Capstone,role,shard} MetricName=\"Heartbeat\"', 'Sum', 60)", "id": "e1"}]]}},
+            {"type": "metric", "x": 12, "y": 0, "width": 12, "height": 6, "properties": {
+              "title": "Rows per shard", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Maximum", "period": 60,
+              "metrics": [[{"expression": "SEARCH('{Capstone,role,shard} MetricName=\"Rows\"', 'Maximum', 60)", "id": "e1"}]]}},
+            {"type": "metric", "x": 0, "y": 6, "width": 8, "height": 6, "properties": {
+              "title": "Coordinator requests per minute", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60,
+              "metrics": [["Capstone", "Requests", "role", "coordinator", "shard", "-"]]}},
+            {"type": "metric", "x": 8, "y": 6, "width": 8, "height": 6, "properties": {
+              "title": "Coordinator error rate (%)", "region": "${AWS::Region}", "view": "timeSeries", "period": 60,
+              "metrics": [
+                [{"expression": "100 * errors / requests", "label": "error rate", "id": "rate"}],
+                ["Capstone", "Errors", "role", "coordinator", "shard", "-", {"stat": "Sum", "id": "errors", "visible": false}],
+                ["Capstone", "Requests", "role", "coordinator", "shard", "-", {"stat": "Sum", "id": "requests", "visible": false}]]}},
+            {"type": "metric", "x": 16, "y": 6, "width": 8, "height": 6, "properties": {
+              "title": "Coordinator latency (ms)", "region": "${AWS::Region}", "view": "timeSeries", "period": 60,
+              "metrics": [
+                ["Capstone", "Latency", "role", "coordinator", "shard", "-", {"stat": "p50", "label": "p50"}],
+                ["Capstone", "Latency", "role", "coordinator", "shard", "-", {"stat": "p95", "label": "p95"}],
+                ["Capstone", "Latency", "role", "coordinator", "shard", "-", {"stat": "p99", "label": "p99"}]]}},
+            {"type": "metric", "x": 0, "y": 12, "width": 12, "height": 6, "properties": {
+              "title": "Replication lag (log entries)", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Maximum", "period": 60,
+              "metrics": [[{"expression": "SEARCH('{Capstone,role,shard} MetricName=\"ReplicationLag\"', 'Maximum', 60)", "id": "e1"}]]}},
+            {"type": "metric", "x": 12, "y": 12, "width": 12, "height": 6, "properties": {
+              "title": "Failed write quorums and read repairs", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60,
+              "metrics": [
+                [{"expression": "SEARCH('{Capstone,role,shard} MetricName=\"QuorumFailures\"', 'Sum', 60)", "id": "e1"}],
+                [{"expression": "SEARCH('{Capstone,role,shard} MetricName=\"ReadRepairs\"', 'Sum', 60)", "id": "e2"}]]}}
+          ]
+        }
+
+Outputs:
+  AlarmTopicArn:
+    Value: !Ref AlarmTopic

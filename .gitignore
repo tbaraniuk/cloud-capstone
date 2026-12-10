@@ -21,6 +21,9 @@ Cloud_Architectures_Syllabus_Draft.pdf
 # Claude Code local settings
 .claude/settings.local.json
 
+# Raw Locust CSV files; the summary is docs/Benchmark.md
+benchmark/results/
+
 # Python
 __pycache__/
 .venv/

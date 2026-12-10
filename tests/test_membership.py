@@ -8,9 +8,15 @@ from fastapi.testclient import TestClient
 
 from capstone import coordinator
 from capstone.ring import Ring
-from conftest import free_port
+from conftest import ShardProcesses, free_port, wait_writable
 
 client = TestClient(coordinator.app)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def coordinator_lifespan():
+    with client:  # runs the lifespan, which opens the shared client to the shards
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -18,24 +24,40 @@ def empty_coordinator(tmp_path, monkeypatch):
     monkeypatch.setattr(coordinator, "TABLES_FILE", tmp_path / "tables.json")
     monkeypatch.setattr(coordinator, "SHARDS_FILE", tmp_path / "shards.json")
     monkeypatch.setattr(coordinator, "tables", {})
-    monkeypatch.setattr(coordinator, "shards", [])
+    monkeypatch.setattr(coordinator, "shards", {})
+    monkeypatch.setattr(coordinator, "turns", {})
     monkeypatch.setattr(coordinator, "ring", Ring([]))
     monkeypatch.setattr(coordinator, "lock", coordinator.RWLock())
     assert client.post("/create-table", json={"name": "users", "partition_key": "id"}).status_code == 200
 
 
+class Shard:
+    """A replica set of three processes under a name."""
+
+    def __init__(self, name, processes):
+        self.name = name
+        self.leader, *self.followers = processes.urls
+        self.processes = processes
+
+
 @pytest.fixture
-def new_shard(start_server):
-    def start(port=None):
-        port = port or free_port()
-        start_server("shard", port)
-        return f"http://127.0.0.1:{port}"
+def new_shard(start_server, tmp_path_factory):
+    def start(name):
+        processes = ShardProcesses(start_server, tmp_path_factory.mktemp(name))
+        wait_writable(processes.urls[0])
+        return Shard(name, processes)
 
     return start
 
 
-def register(address):
-    return client.post("/register-shard", json={"address": address}).status_code
+def report(name, leader, followers):
+    return client.post("/register-shard", json={"name": name, "leader": leader, "followers": followers}).status_code
+
+
+def register(shard):
+    """What a leader does: report its followers, then ask to join. Returns the status of the join."""
+    assert report(shard.name, shard.leader, shard.followers) == 200
+    return client.post("/join-shard", json={"name": shard.name}).status_code
 
 
 def create(record):
@@ -56,50 +78,69 @@ KEYS = [str(i) for i in range(60)]
 
 
 def records():
-    return {key: {"id": key, "text": "a b"} for key in KEYS}
+    return {key: {"id": key, "text": "a b"} for key in KEYS}
 
 
-def assert_each_row_on_its_owner(shard_client, addresses, expected):
-    ring = Ring(addresses)
-    for address in addresses:
-        owned = {k: v for k, v in expected.items() if ring.lookup("users", k) == address}
-        assert rows_of(shard_client, address) == owned
+def assert_each_row_on_its_owner(shard_client, shards, expected):
+    ring = Ring([shard.name for shard in shards])
+    for shard in shards:
+        owned = {k: v for k, v in expected.items() if ring.lookup("users", k) == shard.name}
+        assert rows_of(shard_client, shard.leader) == owned
 
 
-def test_empty_address_is_400():
-    assert register("") == 400
-    assert coordinator.shards == []
+def test_invalid_report_is_400_and_stores_nothing():
+    assert report("", "http://x", []) == 400
+    assert report("a", "", []) == 400
+    assert coordinator.shards == {}
+
+
+def test_join_of_an_unreported_shard_is_404():
+    assert client.post("/join-shard", json={"name": "a"}).status_code == 404
+
+
+def test_report_stores_the_shard_without_adding_it_to_the_ring(new_shard):
+    first = new_shard("a")
+    assert report("a", first.leader, first.followers) == 200
+    assert coordinator.shards["a"].followers == first.followers
+    assert coordinator.ring.lookup("users", "1") is None
+    assert coordinator.load_shards() == coordinator.shards
+
+    other = first.followers[:1]  # a new list replaces the old one, the ring is unchanged
+    assert report("a", first.leader, other) == 200
+    assert coordinator.shards["a"].followers == other
+    assert coordinator.ring.lookup("users", "1") is None
 
 
 def test_join_moves_rows_and_registering_again_changes_nothing(new_shard, shard_client):
-    first, second = new_shard(), new_shard()
+    first, second = new_shard("a"), new_shard("b")
     assert register(first) == 200
     for record in records().values():
         create(record)
     assert register(second) == 200
-    assert 0 < len(rows_of(shard_client, second)) < len(KEYS)
+    assert 0 < len(rows_of(shard_client, second.leader)) < len(KEYS)
     assert_each_row_on_its_owner(shard_client, [first, second], records())
     for key in KEYS:
         assert read(key).json() == {"record": records()[key]}
 
     assert register(second) == 200
-    assert coordinator.shards == [first, second] == coordinator.load_shards()
+    assert list(coordinator.shards) == ["a", "b"]
+    assert coordinator.load_shards() == coordinator.shards
     assert_each_row_on_its_owner(shard_client, [first, second], records())
 
 
 def test_stale_copies_are_not_brought_back(new_shard, shard_client):
-    first, second, third = new_shard(), new_shard(), new_shard()
+    first, second, third = new_shard("a"), new_shard("b"), new_shard("c")
     assert register(first) == 200 and register(second) == 200
-    old, new = Ring([first, second]), Ring([first, second, third])
+    old, new = Ring(["a", "b"]), Ring(["a", "b", "c"])
     # two keys that will move to the third shard
     deleted, replaced = [
-        str(i) for i in range(1000) if new.lookup("users", str(i)) == third
+        str(i) for i in range(1000) if new.lookup("users", str(i)) == "c"
     ][:2]
     create({"id": replaced, "v": "new"})
     for key in (deleted, replaced):
-        other = second if old.lookup("users", key) == first else first
+        other = second if old.lookup("users", key) == "a" else first
         row = {"table": "users", "partition_key": key, "sort_key": "", "record": {"id": key, "v": "stale"}}
-        assert shard_client.post(f"{other}/put", json=row).status_code == 200
+        assert shard_client.post(f"{other.leader}/put", json=row).status_code == 200
 
     assert register(third) == 200
     assert read(deleted).status_code == 404
@@ -107,23 +148,22 @@ def test_stale_copies_are_not_brought_back(new_shard, shard_client):
 
 
 def test_unreachable_new_shard_keeps_the_ring_and_a_rerun_succeeds(new_shard, shard_client):
-    first, port = new_shard(), free_port()
-    second = f"http://127.0.0.1:{port}"
+    first, second = new_shard("a"), new_shard("b")
     assert register(first) == 200
     for record in records().values():
         create(record)
 
-    assert register(second) == 503
-    assert coordinator.shards == [first] == coordinator.load_shards()
+    assert report("b", f"http://127.0.0.1:{free_port()}", second.followers) == 200
+    assert client.post("/join-shard", json={"name": "b"}).status_code == 503
+    assert not coordinator.shards["b"].joined
     assert read("1").status_code == 200
 
-    new_shard(port)
-    assert register(second) == 200
+    assert register(second) == 200  # the leader is back under its address
     assert_each_row_on_its_owner(shard_client, [first, second], records())
 
 
 def test_failure_in_the_middle_of_the_copy(new_shard, shard_client, monkeypatch):
-    first, second = new_shard(), new_shard()
+    first, second = new_shard("a"), new_shard("b")
     assert register(first) == 200
     for record in records().values():
         create(record)
@@ -138,20 +178,24 @@ def test_failure_in_the_middle_of_the_copy(new_shard, shard_client, monkeypatch)
 
     monkeypatch.setattr(coordinator, "send", failing_send)
     assert register(second) == 503
-    assert coordinator.shards == [first]
-    assert rows_of(shard_client, first).keys() == set(KEYS)
+    assert not coordinator.shards["b"].joined
+    assert rows_of(shard_client, first.leader).keys() == set(KEYS)
 
     monkeypatch.setattr(coordinator, "send", send)
     assert register(second) == 200
     assert_each_row_on_its_owner(shard_client, [first, second], records())
 
 
-def test_record_request_waits_for_the_exclusive_lock(new_shard):
-    assert register(new_shard()) == 200
+def test_record_request_waits_for_the_exclusive_lock(new_shard, monkeypatch):
+    assert register(new_shard("a")) == 200
 
     async def scenario():
         transport = httpx.ASGITransport(app=coordinator.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://c") as c:
+        async with httpx.AsyncClient(trust_env=False) as shards, httpx.AsyncClient(
+            transport=transport, base_url="http://c"
+        ) as c:
+            # the shared client of the module belongs to another event loop
+            monkeypatch.setattr(coordinator, "shard_client", shards)
             async with coordinator.lock.exclusive():
                 request = asyncio.create_task(
                     c.post("/exists", json={"table": "users", "key": {"id": "1"}})
@@ -185,7 +229,26 @@ def test_readers_share_and_a_waiting_writer_goes_before_new_readers():
     asyncio.run(scenario())
 
 
-def test_self_registration_and_coordinator_restart(start_server, shard_client, tmp_path):
+def wait_for_file(path, text, seconds=15):
+    deadline = time.monotonic() + seconds
+    while not (path.exists() and text in path.read_text()):
+        assert time.monotonic() < deadline, f"{text!r} not in {path}"
+        time.sleep(0.1)
+
+
+def wait_for_shard(path, name, seconds=15):
+    """Wait until the shard is in the ring with both followers listed."""
+    deadline = time.monotonic() + seconds
+    while True:
+        shard = json.loads(path.read_text()).get(name) if path.exists() else None
+        if shard and shard["joined"] and len(shard["followers"]) == 2:
+            return
+        assert time.monotonic() < deadline, f"{name} did not register"
+        time.sleep(0.1)
+
+
+def test_self_registration_and_coordinator_restart(start_server, shard_client, tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("self")
     port = free_port()
     url = f"http://127.0.0.1:{port}"
     env = {"TABLES_FILE": str(tmp_path / "t.json"), "SHARDS_FILE": str(tmp_path / "s.json")}
@@ -193,23 +256,17 @@ def test_self_registration_and_coordinator_restart(start_server, shard_client, t
     def call(path, body):
         return shard_client.post(url + path, json=body)
 
-    def start_self_registering_shard():
-        shard_port = free_port()
-        address = f"http://127.0.0.1:{shard_port}"
-        start_server("shard", shard_port, {"COORDINATOR_URL": url, "SHARD_ADDRESS": address})
-        for _ in range(50):
-            saved = tmp_path / "s.json"
-            if saved.exists() and address in saved.read_text():
-                return address
-            time.sleep(0.1)
-        pytest.fail("the shard did not register itself")
+    def start_self_registering_shard(name):
+        processes = ShardProcesses(start_server, tmp_path_factory.mktemp(name), coordinator_url=url, name=name)
+        wait_for_shard(tmp_path / "s.json", name)
+        return Shard(name, processes)
 
     process = start_server("coordinator", port, env)
     assert call("/create-table", {"name": "users", "partition_key": "id"}).status_code == 200
-    first = start_self_registering_shard()
+    first = start_self_registering_shard("a")
     for record in records().values():
         assert call("/create", {"table": "users", "record": record}).status_code == 200
-    second = start_self_registering_shard()  # joins a ring with data
+    second = start_self_registering_shard("b")  # joins a ring with data
 
     process.terminate()
     process.wait()
@@ -219,21 +276,22 @@ def test_self_registration_and_coordinator_restart(start_server, shard_client, t
     assert_each_row_on_its_owner(shard_client, [first, second], records())
 
 
-def test_shard_started_before_the_coordinator_registers(start_server, shard_client, tmp_path):
-    port, shard_port = free_port(), free_port()
-    address = f"http://127.0.0.1:{shard_port}"
+def test_leader_counts_followers_only_after_the_coordinator_accepted_the_list(
+    start_server, shard_client, tmp_path_factory
+):
+    tmp_path = tmp_path_factory.mktemp("late")
+    port = free_port()
+    url = f"http://127.0.0.1:{port}"
     shards_file = tmp_path / "s.json"
+    processes = ShardProcesses(start_server, tmp_path_factory.mktemp("a"), coordinator_url=url, name="a")
+    leader = processes.urls[0]
+    entry = {"table": "users", "partition_key": "1", "sort_key": "", "record": {"id": "1"}}
 
-    shard = start_server(
-        "shard", shard_port, {"COORDINATOR_URL": f"http://127.0.0.1:{port}", "SHARD_ADDRESS": address}
-    )
-    time.sleep(2)  # the first attempts fail: nothing listens on the coordinator port
-    assert shard.poll() is None
-    assert shard_client.post(f"{address}/scan").status_code == 200
+    time.sleep(2)  # the first reports fail: nothing listens on the coordinator port
+    assert processes.processes[0].poll() is None
+    assert shard_client.post(f"{leader}/scan").status_code == 200
+    assert shard_client.post(f"{leader}/put", json=entry).status_code == 504  # no follower is counted
 
     start_server("coordinator", port, {"TABLES_FILE": str(tmp_path / "t.json"), "SHARDS_FILE": str(shards_file)})
-    for _ in range(150):
-        if shards_file.exists() and address in shards_file.read_text():
-            return
-        time.sleep(0.1)
-    pytest.fail("the shard did not register itself")
+    wait_for_file(shards_file, '"joined": true')
+    assert shard_client.post(f"{leader}/put", json=entry).status_code == 200
