@@ -8,6 +8,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 
 COPY src src
+COPY log_config.json .
 RUN uv sync --locked --no-dev --no-editable
 
 ENV PATH=/app/.venv/bin:$PATH

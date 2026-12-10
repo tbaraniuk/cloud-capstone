@@ -4,25 +4,39 @@ from fastapi.testclient import TestClient
 
 from capstone import coordinator
 from capstone.ring import Ring
-from conftest import free_port
+from conftest import ShardProcesses, free_port, wait_writable
 
 client = TestClient(coordinator.app)
 shard_client = httpx.Client(trust_env=False)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def coordinator_lifespan():
+    with client:  # runs the lifespan, which opens the shared client to the shards
+        yield
+
+
+def replica_set(processes):
+    return coordinator.Shard(leader=processes.urls[0], followers=processes.urls[1:], joined=True)
+
+
 @pytest.fixture(scope="module")
-def shard_processes(start_server):
-    """Two real shards: each process has its own rows."""
-    ports = [free_port(), free_port()]
-    for port in ports:
-        start_server("shard", port)
-    return [f"http://127.0.0.1:{port}" for port in ports]
+def shard_processes(start_server, tmp_path_factory):
+    """Two real shards of three replicas each: each process has its own rows."""
+    sets = {}
+    for name in ("a", "b"):
+        sets[name] = ShardProcesses(start_server, tmp_path_factory.mktemp(name))
+        wait_writable(sets[name].urls[0])
+    return sets
 
 
 @pytest.fixture(autouse=True)
 def cluster(shard_processes, tmp_path, monkeypatch):
+    """The leader addresses by shard name."""
     monkeypatch.setattr(coordinator, "TABLES_FILE", tmp_path / "tables.json")
-    monkeypatch.setattr(coordinator, "ring", Ring(shard_processes))
+    monkeypatch.setattr(coordinator, "shards", {name: replica_set(p) for name, p in shard_processes.items()})
+    monkeypatch.setattr(coordinator, "ring", Ring(list(shard_processes)))
+    monkeypatch.setattr(coordinator, "turns", {})
     coordinator.tables.clear()
     for table in (
         {"name": "users", "partition_key": "user_id"},
@@ -30,9 +44,9 @@ def cluster(shard_processes, tmp_path, monkeypatch):
         {"name": "orders", "partition_key": "user_id", "sort_key": "created_at"},
     ):
         assert client.post("/create-table", json=table).status_code == 200
-    yield shard_processes
+    yield {name: p.urls[0] for name, p in shard_processes.items()}
     # the shards live for the whole module, so empty them after each test
-    for address in shard_processes:
+    for address in (p.urls[0] for p in shard_processes.values()):
         for line in shard_client.post(f"{address}/scan").iter_lines():
             shard_client.post(f"{address}/delete", content=line, headers={"content-type": "application/json"})
 
@@ -44,7 +58,7 @@ def call(operation, table, data):
 
 def holders(addresses, table, partition_key):
     body = {"table": table, "partition_key": partition_key, "sort_key": ""}
-    return [a for a in addresses if shard_client.post(f"{a}/exists", json=body).json()["exists"]]
+    return [a for a in addresses if shard_client.post(f"{a}/exists", json=body).json()["exists"]]  # leaders
 
 
 def test_record_is_stored_only_on_its_owner(cluster):
@@ -52,7 +66,7 @@ def test_record_is_stored_only_on_its_owner(cluster):
     for i in range(20):
         assert call("create", "users", {"user_id": str(i)}).status_code == 200
         owner = coordinator.ring.lookup("users", str(i))
-        assert holders(cluster, "users", str(i)) == [owner]
+        assert holders(cluster.values(), "users", str(i)) == [cluster[owner]]
         used.add(owner)
     assert used == set(cluster)
 
@@ -97,7 +111,7 @@ def test_same_key_in_two_tables_and_two_sort_keys():
 )
 def test_bad_key_is_400_and_nothing_is_stored(cluster, table, record):
     assert call("create", table, record).status_code == 400
-    for address in cluster:
+    for address in cluster.values():
         assert shard_client.post(f"{address}/scan").text == ""
 
 
@@ -113,11 +127,12 @@ def test_empty_ring_is_503(monkeypatch, operation):
 
 
 def test_unreachable_owner_is_503_and_no_other_shard_is_used(cluster, monkeypatch):
-    dead = f"http://127.0.0.1:{free_port()}"
-    monkeypatch.setattr(coordinator, "ring", Ring([cluster[0], dead]))
+    dead = [f"http://127.0.0.1:{free_port()}" for _ in range(3)]
+    monkeypatch.setitem(coordinator.shards, "dead", coordinator.Shard(leader=dead[0], followers=dead[1:], joined=True))
+    monkeypatch.setattr(coordinator, "ring", Ring(["a", "dead"]))
     user_id = next(
-        str(i) for i in range(1000) if coordinator.ring.lookup("users", str(i)) == dead
+        str(i) for i in range(1000) if coordinator.ring.lookup("users", str(i)) == "dead"
     )
     assert call("create", "users", {"user_id": user_id}).status_code == 503
     assert call("read", "users", {"user_id": user_id}).status_code == 503
-    assert holders(cluster, "users", user_id) == []
+    assert holders(cluster.values(), "users", user_id) == []

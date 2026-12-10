@@ -20,8 +20,17 @@ exist yet (`add-app-stack`).
 - **Zipfian constant:** 0.99, the YCSB default. *Alternative:* uniform; it
   does not show hot keys.
 - **Load again** after a shard restarts, because the records are lost.
-- **AWS runner:** a one-off Fargate task in the client security group,
-  inside the VPC.
+- **AWS runner:** a one-off Fargate task (ECS) in the client security group,
+  inside the VPC. It runs in the author's personal AWS account, not in the
+  sandbox. The stack is deleted after the run.
+- **Results from CloudWatch Logs.** Locust runs headless and prints its
+  summary to stdout. Each run writes to its own log stream. The log group has
+  a short retention. The numbers are copied into the repository with the task
+  sizes. *Alternative:* S3; it needs one more resource and a task role.
+- **Coordinator for the baseline:** one shared HTTP client with at most 20
+  connections to the shards. *Alternative:* a new client for each request; it
+  gave about 100 requests/s at every step from 10 users (see
+  `docs/Benchmark.md`).
 - **Compare only the same environment.** Local and AWS numbers differ in
   network and CPU.
 
@@ -38,6 +47,3 @@ exist yet (`add-app-stack`).
 
 - Length of the warm-up, if any.
 - Format and location of the result files.
-- How the results are copied out of the Fargate task.
-- Whether the coordinator should reuse one HTTP client to the shards before
-  the baseline. Today it creates one for each request.

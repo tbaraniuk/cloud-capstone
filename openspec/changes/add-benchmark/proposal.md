@@ -27,4 +27,4 @@ None.
 - New files: the Locust script and the results.
 - Changed files: `pyproject.toml`, `uv.lock`, `README.md`.
 - The AWS run depends on `add-app-stack` being implemented first.
-- The AWS run is billed against the sandbox credit ceiling.
+- The AWS run is billed to the author's personal AWS account.

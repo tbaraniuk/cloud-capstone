@@ -1,5 +1,8 @@
+import asyncio
 import json
+import logging
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +11,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel
 
+from capstone.observability.health import router as health_router
+from capstone.observability.jsonlog import APP_LOGGER, Event, TraceMiddleware, traced_client
+from capstone.observability import metrics
 from capstone.ring import Ring
 from capstone.rwlock import RWLock
 from capstone.shard import (
@@ -18,6 +24,8 @@ from capstone.shard import (
     RowKey,
     invalid_body,
 )
+
+logger = logging.getLogger(APP_LOGGER)
 
 TABLES_FILE = Path(os.environ.get("TABLES_FILE", "tables.json"))
 SHARDS_FILE = Path(os.environ.get("SHARDS_FILE", "shards.json"))
@@ -40,7 +48,21 @@ class KeyRequest(BaseModel):
 
 
 class RegisterShardRequest(BaseModel):
-    address: str
+    """Report of a leader: its shard name, its address, and its caught-up followers."""
+
+    name: str
+    leader: str
+    followers: list[str]
+
+
+class JoinShardRequest(BaseModel):
+    name: str
+
+
+class Shard(BaseModel):
+    leader: str
+    followers: list[str]
+    joined: bool = False  # in the ring: its rows are migrated
 
 
 def load_tables() -> dict[str, CreateTableRequest]:
@@ -50,10 +72,15 @@ def load_tables() -> dict[str, CreateTableRequest]:
     return {name: CreateTableRequest(**table) for name, table in saved.items()}
 
 
-def load_shards() -> list[str]:
+def load_shards() -> dict[str, Shard]:
     if not SHARDS_FILE.exists():
-        return []
-    return json.loads(SHARDS_FILE.read_text())
+        return {}
+    saved = json.loads(SHARDS_FILE.read_text())
+    return {name: Shard(**shard) for name, shard in saved.items()}
+
+
+def save_shards(saved: dict[str, Shard]) -> None:
+    save_json(SHARDS_FILE, {name: shard.model_dump() for name, shard in saved.items()})
 
 
 def save_json(path: Path, data: Any) -> None:
@@ -64,9 +91,11 @@ def save_json(path: Path, data: Any) -> None:
 
 
 tables = load_tables()
-shards = load_shards()
-ring = Ring(shards)
-lock = RWLock()  # record requests: shared; /register-shard: exclusive
+shards = load_shards()  # name -> replicas; the ring has the names with `joined`
+ring = Ring([name for name, shard in shards.items() if shard.joined])
+lock = RWLock()  # record requests: shared; /join-shard: exclusive
+METRIC_DIMENSIONS = {"role": "coordinator", "shard": "-"}  # a dimension value can not be empty
+turns: dict[str, int] = {}  # shard name -> reads so far, for round-robin
 
 
 def register_table(table: CreateTableRequest) -> None:
@@ -117,23 +146,80 @@ def row_key(table_name: str, attributes: dict[str, Any]) -> RowKey:
     )
 
 
-async def call_owner(path: str, body: RowKey) -> httpx.Response:
-    """POST the body to the shard that owns its partition key."""
+def owner_of(body: RowKey) -> tuple[str, Shard]:
+    """The owner shard. The caller holds the lock."""
+    name = ring.lookup(body.table, body.partition_key)
+    if name is None:
+        raise HTTPException(503, "no shard is registered")
+    return name, shards[name]
+
+
+async def call_leader(path: str, body: RowKey) -> None:
+    """POST a write to the leader of the shard that owns its partition key."""
     # held from the lookup to the answer, so the owner cannot change in between
     async with lock.shared():
-        address = ring.lookup(body.table, body.partition_key)
-        if address is None:
-            raise HTTPException(503, "no shard is registered")
+        _, shard = owner_of(body)
         try:
-            # ponytail: a new client per request, share one if the benchmark needs it
-            async with httpx.AsyncClient(trust_env=False) as client:
-                response = await client.post(address + path, json=body.model_dump())
+            response = await shard_client.post(shard.leader + path, json=body.model_dump())
         except httpx.TransportError:
-            raise HTTPException(503, f"shard {address} is unreachable")
-    if response.status_code == 404:
-        raise HTTPException(404, "record not found")
+            raise HTTPException(503, f"leader {shard.leader} is unreachable")
+    if response.status_code in (409, 503, 504):  # not a leader, catching up, or not on two replicas
+        raise HTTPException(503, response.text)
     response.raise_for_status()
-    return response
+
+
+async def ask(address: str, path: str, body: RowKey) -> dict | None:
+    """One replica's answer, None if it does not answer."""
+    try:
+        response = await shard_client.post(address + path, json=body.model_dump())
+    except httpx.TransportError:
+        return None
+    return response.json() if response.status_code == 200 else None
+
+
+def without_offset(answer: dict) -> dict:
+    return {key: value for key, value in answer.items() if key != "offset"}
+
+
+async def read_owner(path: str, body: RowKey) -> dict:
+    """Read from two replicas of the owner shard (R = 2, `quorum-reads`).
+
+    Returns the answer without the offset.
+    """
+    async with lock.shared():
+        name, shard = owner_of(body)
+        replicas = [shard.leader, *shard.followers]
+        if len(replicas) < 2:
+            raise HTTPException(503, "fewer than two replicas are listed")
+        # round-robin: the pairs (0, 1), (1, 2), (2, 0); the last one is the spare
+        first = turns.get(name, 0)
+        turns[name] = first + 1
+        order = [replicas[(first + i) % len(replicas)] for i in range(len(replicas))]
+        asked = order[:2]
+        answers = await asyncio.gather(*(ask(a, path, body) for a in asked))
+        answers = [a for a in answers if a is not None]
+        if len(answers) < 2 and order[2:]:
+            spare = await ask(order[2], path, body)
+            if spare is not None:
+                answers.append(spare)
+        if len(answers) < 2:
+            raise HTTPException(503, "fewer than two replicas answered")
+
+        a, b = answers
+        if without_offset(a) == without_offset(b):
+            return without_offset(a)
+        # read repair: the newer answer is returned only when it is on two replicas
+        newer = max(a, b, key=lambda answer: answer["offset"])
+        try:
+            response = await shard_client.post(
+                shard.leader + "/commit", json={"offset": newer["offset"]}
+            )
+        except httpx.TransportError:
+            raise HTTPException(503, f"leader {shard.leader} is unreachable")
+        if response.status_code != 200:
+            raise HTTPException(503, "the leader did not confirm the newer record")
+        metrics.emit(METRIC_DIMENSIONS, {"ReadRepairs": (1, "Count")})
+        return without_offset(newer)
 
 
 async def scan(client: httpx.AsyncClient, address: str):
@@ -153,82 +239,134 @@ async def send(client: httpx.AsyncClient, address: str, path: str, row: Row) -> 
     response.raise_for_status()
 
 
-async def add_shard(address: str) -> None:
+async def add_shard(name: str) -> None:
     """Move the rows to the new shard and add it to the ring.
 
-    The caller holds the exclusive lock.
+    The caller holds the exclusive lock. Rows are read from and written to
+    leaders only.
     """
-    global shards, ring
-    new_shards = shards + [address]
-    new_ring = Ring(new_shards)
+    global ring
+    joined = [n for n, shard in shards.items() if shard.joined]
+    new_ring = Ring(joined + [name])
     moved: list[tuple[str, Row]] = []  # (old owner, row)
 
-    async with httpx.AsyncClient(trust_env=False) as client:
-        if shards:
+    async with traced_client(timeout=shard_client.timeout) as client:
+        if joined:
             # 0. delete leftovers of earlier failed migrations
-            for shard in new_shards:
-                async for row in scan(client, shard):
+            for shard in joined + [name]:
+                async for row in scan(client, shards[shard].leader):
                     if ring.lookup(row.table, row.partition_key) != shard:
-                        await send(client, shard, "/delete", row)
+                        await send(client, shards[shard].leader, "/delete", row)
             # 1. copy
-            for shard in shards:
-                async for row in scan(client, shard):
-                    if new_ring.lookup(row.table, row.partition_key) == address:
-                        await send(client, address, "/put", row)
+            for shard in joined:
+                async for row in scan(client, shards[shard].leader):
+                    if new_ring.lookup(row.table, row.partition_key) == name:
+                        await send(client, shards[name].leader, "/put", row)
                         moved.append((shard, row))
 
         # 2. switch: disk first, then memory
-        save_json(SHARDS_FILE, new_shards)
-        shards, ring = new_shards, new_ring
+        save_shards(shards | {name: shards[name].model_copy(update={"joined": True})})
+        shards[name].joined = True
+        ring = new_ring
 
         # 3. delete the old copies
         for shard, row in moved:
-            await send(client, shard, "/delete", row)
+            await send(client, shards[shard].leader, "/delete", row)
 
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global shard_client
+    # one client for all record requests; extra requests wait for a connection
+    limits = httpx.Limits(max_connections=20, max_keepalive_connections=20)
+    # ponytail: provisional, an open question of add-replication; longer than WRITE_TIMEOUT of the shard
+    timeout = httpx.Timeout(10, connect=2)
+    beat = asyncio.create_task(metrics.periodic(METRIC_DIMENSIONS))
+    async with traced_client(limits=limits, timeout=timeout) as shard_client:
+        yield
+    beat.cancel()
+
+
+app = FastAPI(lifespan=lifespan)
 app.add_exception_handler(RequestValidationError, invalid_body)
+app.add_middleware(TraceMiddleware)
+app.add_middleware(
+    metrics.RequestMetrics, operations={"create", "read", "exists", "delete"}, dimensions=METRIC_DIMENSIONS
+)
+app.include_router(health_router)
+
+
+@app.get("/ready")
+async def ready() -> dict[str, bool]:
+    if not any(shard.joined for shard in shards.values()):
+        raise HTTPException(503, "no shard in the ring")
+    return {"ready": True}
 
 
 @app.post("/create-table")
 async def create_table(request: CreateTableRequest) -> Empty:
     register_table(request)
+    logger.info(Event.TABLE_CREATED, extra={"details": {"table": request.name}})
     return Empty()
 
 
 @app.post("/create")
 async def create(request: CreateRequest) -> Empty:
     key = row_key(request.table, request.record)
-    await call_owner("/put", Row(**key.model_dump(), record=request.record))
+    await call_leader("/put", Row(**key.model_dump(), record=request.record))
     return Empty()
 
 
 @app.post("/read")
 async def read(request: KeyRequest) -> RecordResponse:
-    response = await call_owner("/get", row_key(request.table, request.key))
-    return RecordResponse(**response.json())
+    answer = await read_owner("/get", row_key(request.table, request.key))
+    if answer["record"] is None:
+        raise HTTPException(404, "record not found")
+    return RecordResponse(record=answer["record"])
 
 
 @app.post("/exists")
 async def exists(request: KeyRequest) -> ExistsResponse:
-    response = await call_owner("/exists", row_key(request.table, request.key))
-    return ExistsResponse(**response.json())
+    answer = await read_owner("/exists", row_key(request.table, request.key))
+    return ExistsResponse(**answer)
 
 
 @app.post("/delete")
 async def delete(request: KeyRequest) -> Empty:
-    await call_owner("/delete", row_key(request.table, request.key))
+    await call_leader("/delete", row_key(request.table, request.key))
     return Empty()
 
 
 @app.post("/register-shard")
 async def register_shard(request: RegisterShardRequest) -> Empty:
-    if not request.address:
-        raise HTTPException(400, "empty address")
+    """Store the report of a leader. It answers at once and does not migrate (see /join-shard)."""
+    if not request.name or not request.leader:
+        raise HTTPException(400, "empty shard name or leader address")
+    known = shards.get(request.name)
+    shard = Shard(
+        leader=request.leader,
+        followers=request.followers,
+        joined=known is not None and known.joined,
+    )
+    save_shards(shards | {request.name: shard})
+    shards[request.name] = shard
+    logger.info(
+        Event.SHARD_REGISTERED,
+        extra={"details": {"shard": request.name, "leader": request.leader, "followers": request.followers}},
+    )
+    return Empty()
+
+
+@app.post("/join-shard")
+async def join_shard(request: JoinShardRequest) -> Empty:
+    """Migrate the rows to a reported shard and add it to the ring."""
+    if request.name not in shards:
+        raise HTTPException(404, "the shard has not reported yet")
     async with lock.exclusive():
-        if request.address not in shards:
+        if not shards[request.name].joined:
             try:
-                await add_shard(request.address)
+                await add_shard(request.name)
             except httpx.HTTPError as error:
                 raise HTTPException(503, f"migration failed: {error!r}")
+            logger.info(Event.SHARD_JOINED, extra={"details": {"shard": request.name}})
     return Empty()

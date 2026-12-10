@@ -203,11 +203,12 @@ Resources:
       ContainerDefinitions:
         - Name: coordinator
           Image: !Sub ghcr.io/tbaraniuk/cloud-capstone:${ImageTag}
-          Command: [uvicorn, "capstone.coordinator:app", --host, 0.0.0.0, --port, "8080"]
+          Command: [uvicorn, "capstone.coordinator:app", --host, 0.0.0.0, --port, "8080", --log-config, log_config.json]
           PortMappings: [{ContainerPort: 8080}]
           Environment:
             - {Name: TABLES_FILE, Value: /data/tables.json}
             - {Name: SHARDS_FILE, Value: /data/shards.json}
+            - {Name: BUILD_VERSION, Value: !Ref ImageTag}
           MountPoints: [{SourceVolume: data, ContainerPath: /data}]
           LogConfiguration:
             LogDriver: awslogs
@@ -252,11 +253,13 @@ Resources:
       ContainerDefinitions:
         - Name: shard
           Image: !Sub ghcr.io/tbaraniuk/cloud-capstone:${ImageTag}
-          Command: [uvicorn, "capstone.shard:app", --host, 0.0.0.0, --port, "8080"]
+          Command: [uvicorn, "capstone.shard:app", --host, 0.0.0.0, --port, "8080", --log-config, log_config.json]
           PortMappings: [{ContainerPort: 8080}]
           Environment:
             - {Name: COORDINATOR_URL, Value: !Sub "http://coordinator.${NamespaceName}:8080"}
+            - {Name: SHARD_NAME, Value: shard-1}
             - {Name: SHARD_ADDRESS, Value: !Sub "http://shard-1.${NamespaceName}:8080"}
+            - {Name: BUILD_VERSION, Value: !Ref ImageTag}
           LogConfiguration:
             LogDriver: awslogs
             Options:
@@ -294,11 +297,13 @@ Resources:
       ContainerDefinitions:
         - Name: shard
           Image: !Sub ghcr.io/tbaraniuk/cloud-capstone:${ImageTag}
-          Command: [uvicorn, "capstone.shard:app", --host, 0.0.0.0, --port, "8080"]
+          Command: [uvicorn, "capstone.shard:app", --host, 0.0.0.0, --port, "8080", --log-config, log_config.json]
           PortMappings: [{ContainerPort: 8080}]
           Environment:
             - {Name: COORDINATOR_URL, Value: !Sub "http://coordinator.${NamespaceName}:8080"}
+            - {Name: SHARD_NAME, Value: shard-2}
             - {Name: SHARD_ADDRESS, Value: !Sub "http://shard-2.${NamespaceName}:8080"}
+            - {Name: BUILD_VERSION, Value: !Ref ImageTag}
           LogConfiguration:
             LogDriver: awslogs
             Options:

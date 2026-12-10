@@ -20,7 +20,14 @@ Resources:
         PrivateSubnetId: !GetAtt Network.Outputs.PrivateSubnetAId
         ImageTag: !Ref ImageTag
 
+  Monitoring:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: monitoring.yaml
+
 Outputs:
+  AlarmTopicArn:
+    Value: !GetAtt Monitoring.Outputs.AlarmTopicArn
   ClusterName:
     Value: !GetAtt App.Outputs.ClusterName
   ClientTaskDefinitionArn:

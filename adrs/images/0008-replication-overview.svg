@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="560" viewBox="0 0 680 560" role="img">
+<title>Replication of one shard with log files</title>
+<desc>The coordinator sends writes to the leader and reads to two of three replicas. Each replica keeps its own log in a local file. Follower 1 has entries 1 to 6, follower 2 has 1 to 5 and fetches after 5. The leader tracks follower offsets and reports the follower list to the coordinator.</desc>
+<style>
+text { font-family: sans-serif; dominant-baseline: central; }
+.th { font-size: 14px; font-weight: 500; }
+.ts { font-size: 12px; fill: #5F5E5A; }
+.purple rect { fill: #EEEDFE; stroke: #534AB7; }
+.purple text { fill: #3C3489; }
+.teal rect { fill: #E1F5EE; stroke: #0F6E56; }
+.teal text { fill: #085041; }
+.cell { fill: #FFFFFF; stroke: #888780; stroke-width: 0.5; }
+.file { fill: none; stroke: #888780; stroke-width: 0.5; stroke-dasharray: 3 3; }
+.arr { stroke: #5F5E5A; stroke-width: 1.5; fill: none; }
+.dash { stroke-dasharray: 4 4; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="#5F5E5A" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect width="680" height="560" fill="#FFFFFF"/>
+<g class="purple"><rect x="180" y="30" width="320" height="80" rx="8" stroke-width="0.5"/>
+<text class="th" x="340" y="54" text-anchor="middle">Coordinator</text>
+<text class="ts" x="340" y="80" text-anchor="middle">shard-1 → leader, F1, F2</text></g>
+<line x1="300" y1="112" x2="300" y2="178" class="arr" marker-end="url(#arrow)"/>
+<text class="ts" x="292" y="150" text-anchor="end">writes</text>
+<line x1="420" y1="178" x2="420" y2="112" class="arr" marker-end="url(#arrow)"/>
+<text class="ts" x="428" y="150">follower list</text>
+<path d="M200 112 L200 418" class="arr dash" marker-end="url(#arrow)"/>
+<path d="M480 112 L480 418" class="arr dash" marker-end="url(#arrow)"/>
+<text class="ts" x="192" y="150" text-anchor="end">reads, 2 of 3</text>
+<g class="teal"><rect x="220" y="180" width="240" height="150" rx="8" stroke-width="1"/>
+<text class="th" x="340" y="200" text-anchor="middle">Leader</text>
+<text class="ts" x="340" y="310" text-anchor="middle">F1 at 6 · F2 at 5</text></g>
+<g>
+<rect class="cell" x="256" y="216" width="28" height="24" rx="4"/><rect class="cell" x="284" y="216" width="28" height="24" rx="4"/><rect class="cell" x="312" y="216" width="28" height="24" rx="4"/><rect class="cell" x="340" y="216" width="28" height="24" rx="4"/><rect class="cell" x="368" y="216" width="28" height="24" rx="4"/><rect class="cell" x="396" y="216" width="28" height="24" rx="4"/>
+<text class="ts" x="270" y="228" text-anchor="middle">1</text><text class="ts" x="298" y="228" text-anchor="middle">2</text><text class="ts" x="326" y="228" text-anchor="middle">3</text><text class="ts" x="354" y="228" text-anchor="middle">4</text><text class="ts" x="382" y="228" text-anchor="middle">5</text><text class="ts" x="410" y="228" text-anchor="middle">6</text>
+<rect class="file" x="240" y="256" width="200" height="26" rx="4"/>
+<text class="ts" x="340" y="269" text-anchor="middle">own file: shard-1/*.log</text></g>
+<line x1="270" y1="418" x2="270" y2="332" class="arr" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<line x1="410" y1="418" x2="410" y2="332" class="arr" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+<text class="ts" x="262" y="378" text-anchor="end">fetch(6)</text>
+<text class="ts" x="340" y="378" text-anchor="middle">entries</text>
+<text class="ts" x="418" y="378">fetch(5)</text>
+<g class="teal"><rect x="60" y="420" width="240" height="110" rx="8" stroke-width="0.5"/>
+<text class="th" x="180" y="440" text-anchor="middle">Follower 1</text></g>
+<g class="teal"><rect x="380" y="420" width="240" height="110" rx="8" stroke-width="0.5"/>
+<text class="th" x="500" y="440" text-anchor="middle">Follower 2</text></g>
+<g>
+<rect class="cell" x="96" y="456" width="28" height="24" rx="4"/><rect class="cell" x="124" y="456" width="28" height="24" rx="4"/><rect class="cell" x="152" y="456" width="28" height="24" rx="4"/><rect class="cell" x="180" y="456" width="28" height="24" rx="4"/><rect class="cell" x="208" y="456" width="28" height="24" rx="4"/><rect class="cell" x="236" y="456" width="28" height="24" rx="4"/>
+<text class="ts" x="110" y="468" text-anchor="middle">1</text><text class="ts" x="138" y="468" text-anchor="middle">2</text><text class="ts" x="166" y="468" text-anchor="middle">3</text><text class="ts" x="194" y="468" text-anchor="middle">4</text><text class="ts" x="222" y="468" text-anchor="middle">5</text><text class="ts" x="250" y="468" text-anchor="middle">6</text>
+<rect class="file" x="80" y="492" width="200" height="26" rx="4"/>
+<text class="ts" x="180" y="505" text-anchor="middle">own file: shard-1/*.log</text></g>
+<g>
+<rect class="cell" x="416" y="456" width="28" height="24" rx="4"/><rect class="cell" x="444" y="456" width="28" height="24" rx="4"/><rect class="cell" x="472" y="456" width="28" height="24" rx="4"/><rect class="cell" x="500" y="456" width="28" height="24" rx="4"/><rect class="cell" x="528" y="456" width="28" height="24" rx="4"/><rect class="file" x="556" y="456" width="28" height="24" rx="4"/>
+<text class="ts" x="430" y="468" text-anchor="middle">1</text><text class="ts" x="458" y="468" text-anchor="middle">2</text><text class="ts" x="486" y="468" text-anchor="middle">3</text><text class="ts" x="514" y="468" text-anchor="middle">4</text><text class="ts" x="542" y="468" text-anchor="middle">5</text><text class="ts" x="570" y="468" text-anchor="middle">6</text>
+<rect class="file" x="400" y="492" width="200" height="26" rx="4"/>
+<text class="ts" x="500" y="505" text-anchor="middle">own file: shard-1/*.log</text></g>
+</svg>
