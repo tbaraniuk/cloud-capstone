@@ -13,11 +13,14 @@
 - [x] 2.6 Add the client task definition and rename the bastion security group to the client security group; verify `cfn-lint` passes
 - [x] 2.7 Remove `KeyName` and `SshCidr` from `iac/root.yaml` and `iac/app.yaml`, and output the cluster name and the client security group; verify `cfn-lint` passes
 - [x] 2.8 Change the default `CoordinatorUrl` in `iac/benchmark.yaml` to the DNS name of the coordinator; verify `cfn-lint` passes
+- [x] 2.9 Enable the deployment circuit breaker on the three services, so a task that cannot start fails the deploy in minutes; verify `cfn-lint` passes
 
 ## 3. Deploy workflow
 
 - [ ] 3.1 In `.github/workflows/deploy.yml`, drop `KEY_NAME` and `SSH_CIDR` and pass `github.sha` as `ImageTag` on every run; verify a run from GitHub deploys the root stack
 - [x] 3.2 Delete the variables `KEY_NAME` and `SSH_CIDR` from the repository; verify `gh variable list` does not show them
+- [ ] 3.3 Name the template bucket after the account ID, because bucket names are global; verify the first deploy no longer fails at `mb`
+- [x] 3.4 Delete a stack left in `ROLLBACK_COMPLETE` or `CREATE_FAILED` when the deploy fails; verify the workflow YAML parses
 
 ## 4. Verification
 
