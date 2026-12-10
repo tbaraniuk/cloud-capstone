@@ -23,7 +23,9 @@ def emit(dimensions: dict[str, str], metrics: dict[str, tuple[float, str]]) -> N
                 {
                     "Namespace": NAMESPACE,
                     "Dimensions": [list(dimensions)],
-                    "Metrics": [{"Name": name, "Unit": unit} for name, (_, unit) in metrics.items()],
+                    "Metrics": [
+                        {"Name": name, "Unit": unit} for name, (_, unit) in metrics.items()
+                    ],
                 }
             ],
         },
@@ -72,7 +74,9 @@ class RequestMetrics:
             )
 
 
-async def periodic(dimensions: dict[str, str], extra: Callable[[], dict[str, tuple[float, str]]] = dict) -> None:
+async def periodic(
+    dimensions: dict[str, str], extra: Callable[[], dict[str, tuple[float, str]]] = dict
+) -> None:
     """Every INTERVAL seconds: `Heartbeat`, whether or not the node gets requests, and `extra()`."""
     while True:
         emit(dimensions, {"Heartbeat": (1, "Count")} | extra())

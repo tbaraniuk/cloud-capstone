@@ -12,10 +12,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from capstone.replication.followers import MAX_FOLLOWERS, Followers
+from capstone.observability import metrics
 from capstone.observability.health import router as health_router
 from capstone.observability.jsonlog import APP_LOGGER, Event, TraceMiddleware, traced_client
-from capstone.observability import metrics
+from capstone.replication.followers import MAX_FOLLOWERS, Followers
 from capstone.replication.journal import Journal, sync_directory
 
 logger = logging.getLogger(APP_LOGGER)
@@ -244,7 +244,9 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("SHARD_NAME is required for a replica")
     tasks = [asyncio.create_task(metrics.periodic(METRIC_DIMENSIONS, metric_values))]
     if ROLE:
-        journal = Journal(os.environ["DATA_DIR"], int(os.environ.get("ENTRIES_PER_SEGMENT", "1000")))
+        journal = Journal(
+            os.environ["DATA_DIR"], int(os.environ.get("ENTRIES_PER_SEGMENT", "1000"))
+        )
         restore()
         if ROLE == "leader":
             tasks.append(asyncio.create_task(expire_followers()))
@@ -274,7 +276,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 app.add_middleware(TraceMiddleware)
 app.add_middleware(
-    metrics.RequestMetrics, operations={"put", "get", "exists", "delete"}, dimensions=METRIC_DIMENSIONS
+    metrics.RequestMetrics,
+    operations={"put", "get", "exists", "delete"},
+    dimensions=METRIC_DIMENSIONS,
 )
 app.include_router(health_router)
 
@@ -371,9 +375,7 @@ def quorum_failed(offset: int) -> None:
 def replicated(offset: int) -> bool:
     """Is the entry on W replicas? The leader counts only if it has the entry."""
     acked = sum(
-        o >= offset
-        for a, o in followers.offsets().items()
-        if accepted is None or a in accepted
+        o >= offset for a, o in followers.offsets().items() if accepted is None or a in accepted
     )
     return (journal.last >= offset) + acked >= W
 
@@ -484,9 +486,7 @@ async def scan_lines():
     between two yields, and they can change `rows`.
     """
     for (table, partition_key, sort_key), record in list(rows.items()):
-        row = Row(
-            table=table, partition_key=partition_key, sort_key=sort_key, record=record
-        )
+        row = Row(table=table, partition_key=partition_key, sort_key=sort_key, record=record)
         yield row.model_dump_json() + "\n"
 
 

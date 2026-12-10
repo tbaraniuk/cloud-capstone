@@ -7,8 +7,12 @@ import time
 import httpx
 import pytest
 
-
-FAST = {"HOLD_SECONDS": "0.5", "FOLLOWER_TIMEOUT": "3", "WRITE_TIMEOUT": "1", "ENTRIES_PER_SEGMENT": "1000"}
+FAST = {
+    "HOLD_SECONDS": "0.5",
+    "FOLLOWER_TIMEOUT": "3",
+    "WRITE_TIMEOUT": "1",
+    "ENTRIES_PER_SEGMENT": "1000",
+}
 
 
 def free_port():
@@ -28,14 +32,23 @@ class ShardProcesses:
         self.ports = [free_port() for _ in range(3)]
         self.urls = [f"http://127.0.0.1:{port}" for port in self.ports]
         common = FAST | {"SHARD_NAME": name} | env
-        leader = common | {"ROLE": "leader", "DATA_DIR": str(tmp_path / "0"), "SHARD_ADDRESS": self.urls[0]}
+        leader = common | {
+            "ROLE": "leader",
+            "DATA_DIR": str(tmp_path / "0"),
+            "SHARD_ADDRESS": self.urls[0],
+        }
         if coordinator_url:
             leader |= {"COORDINATOR_URL": coordinator_url}
         self.envs = [leader]
         for i in (1, 2):
             self.envs.append(
                 common
-                | {"ROLE": "follower", "DATA_DIR": str(tmp_path / str(i)), "LEADER_ADDRESS": self.urls[0], "SHARD_ADDRESS": self.urls[i]}
+                | {
+                    "ROLE": "follower",
+                    "DATA_DIR": str(tmp_path / str(i)),
+                    "LEADER_ADDRESS": self.urls[0],
+                    "SHARD_ADDRESS": self.urls[i],
+                }
             )
         self.processes = [self.start(i) for i in range(3)]
 
@@ -94,7 +107,10 @@ def wait_writable(leader, seconds=10):
     deadline = time.monotonic() + seconds
     while True:
         try:
-            if httpx.post(leader + "/delete", json=key, trust_env=False, timeout=5).status_code == 200:
+            if (
+                httpx.post(leader + "/delete", json=key, trust_env=False, timeout=5).status_code
+                == 200
+            ):
                 return
         except httpx.HTTPError:
             pass

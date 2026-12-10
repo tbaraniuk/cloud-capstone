@@ -5,12 +5,12 @@ import time
 
 import httpx
 import pytest
+from conftest import ShardProcesses
 from fastapi.testclient import TestClient
 
 from capstone import shard
 from capstone.replication.followers import Followers
 from capstone.replication.journal import Journal
-from conftest import FAST, ShardProcesses, free_port
 
 KEY = {"table": "users", "partition_key": "u1", "sort_key": ""}
 
@@ -52,7 +52,9 @@ def test_write_reaches_followers(shard_processes):
     put_when_followers_joined(leader)
     assert put(leader, "B").status_code == 200
     for follower in (f1, f2):
-        wait_for(lambda: post(follower, "/get", KEY).json()["record"] == {"v": "B"})
+        wait_for(
+            lambda follower=follower: post(follower, "/get", KEY).json()["record"] == {"v": "B"}
+        )
 
 
 def test_follower_rejects_writes(shard_processes):
@@ -77,14 +79,16 @@ def test_concurrent_writes(shard_processes, tmp_path):
     async def many():
         async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
             body = lambda i: KEY | {"record": {"v": str(i)}}
-            return await asyncio.gather(*(client.post(leader + "/put", json=body(i)) for i in range(20)))
+            return await asyncio.gather(
+                *(client.post(leader + "/put", json=body(i)) for i in range(20))
+            )
 
     assert all(r.status_code == 200 for r in asyncio.run(many()))
 
     assert log_offsets(tmp_path, 0) == list(range(1, 22))
-    last = json.loads(sorted((tmp_path / "0").glob("*.log"))[-1].read_text().splitlines()[-1])["record"]
+    last = json.loads(max((tmp_path / "0").glob("*.log")).read_text().splitlines()[-1])["record"]
     for follower in (f1, f2):
-        wait_for(lambda: post(follower, "/get", KEY).json()["record"] == last)
+        wait_for(lambda follower=follower: post(follower, "/get", KEY).json()["record"] == last)
     assert post(leader, "/get", KEY).json()["record"] == last
 
 
@@ -134,7 +138,9 @@ def test_leader_restart(shard_processes, tmp_path):
 
     assert log_offsets(tmp_path, 0)[:3] == [1, 2, 3]
     for follower in shard_processes.urls[1:]:
-        wait_for(lambda: post(follower, "/get", KEY).json()["record"] == {"v": "3"})
+        wait_for(
+            lambda follower=follower: post(follower, "/get", KEY).json()["record"] == {"v": "3"}
+        )
 
 
 def test_follower_snapshot(start_server, tmp_path):
@@ -143,12 +149,18 @@ def test_follower_snapshot(start_server, tmp_path):
     put_when_followers_joined(leader)
 
     processes.stop(1)
-    for i in range(12):  # the leader keeps only the last entries, the early ones are in its snapshot
+    for i in range(
+        12
+    ):  # the leader keeps only the last entries, the early ones are in its snapshot
         assert put(leader, str(i), key=KEY | {"partition_key": f"k{i}"}).status_code == 200
 
     processes.restart(1)
     for i in range(12):
-        wait_for(lambda: post(f1, "/get", KEY | {"partition_key": f"k{i}"}).json()["record"] == {"v": str(i)})
+        wait_for(
+            lambda i=i: (
+                post(f1, "/get", KEY | {"partition_key": f"k{i}"}).json()["record"] == {"v": str(i)}
+            )
+        )
 
     processes.restart(1)  # the installed snapshot is on its disk
     assert post(f1, "/get", KEY | {"partition_key": "k0"}).json()["record"] == {"v": "0"}

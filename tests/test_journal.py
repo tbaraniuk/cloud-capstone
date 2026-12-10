@@ -6,7 +6,14 @@ from capstone.replication.journal import Journal
 
 
 def put(offset, name="A"):
-    return {"offset": offset, "op": "put", "table": "users", "partition_key": "u1", "sort_key": "", "record": {"name": name}}
+    return {
+        "offset": offset,
+        "op": "put",
+        "table": "users",
+        "partition_key": "u1",
+        "sort_key": "",
+        "record": {"name": name},
+    }
 
 
 def row(name):
@@ -57,7 +64,9 @@ def test_unfinished_last_line_is_cut_off(tmp_path):
     journal.load()
     journal.append(put(1))
     segment = tmp_path / "00000000001.log"
-    segment.write_bytes(segment.read_bytes() + b'{"offset":2,"op":"pu')  # crash in the middle of a write
+    segment.write_bytes(
+        segment.read_bytes() + b'{"offset":2,"op":"pu'
+    )  # crash in the middle of a write
 
     journal = Journal(tmp_path, 100)
     assert journal.load()[2] == [put(1)]

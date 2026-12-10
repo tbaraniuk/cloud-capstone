@@ -14,9 +14,7 @@ class RWLock:
     @asynccontextmanager
     async def shared(self):
         async with self._changed:
-            await self._changed.wait_for(
-                lambda: not self._writing and not self._writers_waiting
-            )
+            await self._changed.wait_for(lambda: not self._writing and not self._writers_waiting)
             self._readers += 1
         try:
             yield
@@ -30,9 +28,7 @@ class RWLock:
         async with self._changed:
             self._writers_waiting += 1
             try:
-                await self._changed.wait_for(
-                    lambda: not self._writing and not self._readers
-                )
+                await self._changed.wait_for(lambda: not self._writing and not self._readers)
                 self._writing = True
             finally:
                 self._writers_waiting -= 1

@@ -12,12 +12,18 @@ from pathlib import Path
 
 import httpx
 import pytest
+from conftest import free_port
 from fastapi import FastAPI
 
 from capstone import coordinator, shard
+from capstone.observability.jsonlog import (
+    Event,
+    JsonFormatter,
+    TraceMiddleware,
+    trace_id,
+    traced_client,
+)
 from capstone.replication.followers import Followers
-from capstone.observability.jsonlog import Event, JsonFormatter, TraceMiddleware, trace_id, traced_client
-from conftest import free_port
 
 ROOT = Path(__file__).parent.parent
 TOP = ["timestamp", "level", "event", "details"]
@@ -39,11 +45,14 @@ def lines():
 
 # 1.1 formatter
 
+
 def test_fixed_fields_and_utc_timestamp(lines):
     logging.getLogger("capstone").warning(Event.FOLLOWER_EXPIRED)
     [line] = lines()
     assert list(line) == TOP
-    assert line["level"] == "WARNING" and line["event"] == "follower_expired" and line["details"] == {}
+    assert (
+        line["level"] == "WARNING" and line["event"] == "follower_expired" and line["details"] == {}
+    )
     assert line["timestamp"].endswith("+00:00")
 
 
@@ -55,15 +64,19 @@ def test_levels(lines, level):
 
 def test_traceback_is_one_line_inside_details(lines):
     try:
-        1 / 0
+        _ = 1 / 0
     except ZeroDivisionError:
-        logging.getLogger("capstone").error(Event.FETCH_FAILED, exc_info=True)
+        logging.getLogger("capstone").exception(Event.FETCH_FAILED)
     [line] = lines()
-    assert "ZeroDivisionError" in line["details"]["traceback"] and "\n" in line["details"]["traceback"]
+    assert (
+        "ZeroDivisionError" in line["details"]["traceback"] and "\n" in line["details"]["traceback"]
+    )
 
 
 def test_extra_fields_stay_in_details(lines):
-    logging.getLogger("capstone").info(Event.SHARD_JOINED, extra={"details": {"shard": "a", "offset": 3}})
+    logging.getLogger("capstone").info(
+        Event.SHARD_JOINED, extra={"details": {"shard": "a", "offset": 3}}
+    )
     [line] = lines()
     assert line["details"] == {"shard": "a", "offset": 3}
     assert "shard" not in line and "offset" not in line
@@ -76,13 +89,18 @@ def test_unknown_event_is_rejected():
 
 
 def test_record_without_event_becomes_server():
-    record = logging.LogRecord("uvicorn.error", logging.INFO, "", 0, "Application startup complete.", None, None)
+    record = logging.LogRecord(
+        "uvicorn.error", logging.INFO, "", 0, "Application startup complete.", None, None
+    )
     line = json.loads(JsonFormatter().format(record))
-    assert line["event"] == "server" and line["details"] == {"message": "Application startup complete."}
+    assert line["event"] == "server" and line["details"] == {
+        "message": "Application startup complete."
+    }
     assert "status" not in line and "trace_id" not in line
 
 
 # 1.2 failed calls
+
 
 def test_failed_fetch_writes_one_error_line(lines, monkeypatch):
     monkeypatch.setattr(shard, "journal", types.SimpleNamespace(last=0))
@@ -99,13 +117,16 @@ def test_failed_fetch_writes_one_error_line(lines, monkeypatch):
 
 # 1.3 new events
 
+
 def test_coordinator_events(lines, tmp_path, monkeypatch):
     monkeypatch.setattr(coordinator, "TABLES_FILE", tmp_path / "tables.json")
     monkeypatch.setattr(coordinator, "SHARDS_FILE", tmp_path / "shards.json")
     monkeypatch.setattr(coordinator, "tables", {})
     monkeypatch.setattr(coordinator, "shards", {})
     monkeypatch.setattr(coordinator, "ring", coordinator.Ring([]))
-    monkeypatch.setattr(coordinator, "shard_client", httpx.AsyncClient(timeout=5), raising=False)  # set by the lifespan
+    monkeypatch.setattr(
+        coordinator, "shard_client", httpx.AsyncClient(timeout=5), raising=False
+    )  # set by the lifespan
 
     async def run():
         await coordinator.create_table(coordinator.CreateTableRequest(name="t", partition_key="id"))
@@ -133,19 +154,28 @@ def test_catch_up_events(lines, monkeypatch):
     shard.followers.request("b", 2)
     monkeypatch.setattr(shard, "catching_up", True)
     asyncio.run(shard.catch_up())
-    assert [(l["event"], l["level"]) for l in lines()] == [("catch_up_started", "INFO"), ("catch_up_finished", "INFO")]
+    assert [(l["event"], l["level"]) for l in lines()] == [
+        ("catch_up_started", "INFO"),
+        ("catch_up_finished", "INFO"),
+    ]
 
 
 def test_snapshot_installed_event(lines, monkeypatch):
     class Client:
         async def post(self, url):
-            return httpx.Response(200, json={"offset": 4, "rows": []}, request=httpx.Request("POST", url))
+            return httpx.Response(
+                200, json={"offset": 4, "rows": []}, request=httpx.Request("POST", url)
+            )
 
     monkeypatch.setattr(shard, "journal", types.SimpleNamespace(install=lambda *a: None))
     monkeypatch.setattr(shard, "marker", None)
     asyncio.run(shard.install_snapshot(Client(), "http://leader"))
     [line] = lines()
-    assert (line["event"], line["level"], line["details"]) == ("snapshot_installed", "INFO", {"offset": 4})
+    assert (line["event"], line["level"], line["details"]) == (
+        "snapshot_installed",
+        "INFO",
+        {"offset": 4},
+    )
 
 
 def test_follower_expired_event(lines, monkeypatch):
@@ -160,10 +190,15 @@ def test_follower_expired_event(lines, monkeypatch):
 
     asyncio.run(run())
     [line] = lines()
-    assert (line["event"], line["level"], line["details"]) == ("follower_expired", "WARNING", {"follower": "f1"})
+    assert (line["event"], line["level"], line["details"]) == (
+        "follower_expired",
+        "WARNING",
+        {"follower": "f1"},
+    )
 
 
 # 2 trace, in one process
+
 
 def traced_app():
     app = FastAPI()
@@ -180,7 +215,11 @@ def traced_app():
 
 def test_trace_id_with_and_without_request(lines):
     logging.getLogger("capstone").info(Event.SERVER)
-    asyncio.run(httpx.AsyncClient(transport=httpx.ASGITransport(traced_app()), base_url="http://t").get("/slow/1"))
+    asyncio.run(
+        httpx.AsyncClient(transport=httpx.ASGITransport(traced_app()), base_url="http://t").get(
+            "/slow/1"
+        )
+    )
     outside, inside = lines()
     assert "trace_id" not in outside
     assert len(inside["trace_id"]) == 32 and int(inside["trace_id"], 16) >= 0
@@ -190,8 +229,12 @@ def test_concurrent_requests_keep_their_trace_id(lines):
     ids = [uuid.uuid4().hex, uuid.uuid4().hex]
 
     async def run():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(traced_app()), base_url="http://t") as c:
-            return await asyncio.gather(*(c.get(f"/slow/{i}", headers={"X-Trace-Id": ids[i]}) for i in range(2)))
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(traced_app()), base_url="http://t"
+        ) as c:
+            return await asyncio.gather(
+                *(c.get(f"/slow/{i}", headers={"X-Trace-Id": ids[i]}) for i in range(2))
+            )
 
     answers = asyncio.run(run())
     assert [a.json()["trace_id"] for a in answers] == ids
@@ -218,15 +261,26 @@ def test_client_sends_the_trace_id():
 
 # 2 and 3, 4.1: real uvicorn processes with --log-config
 
+
 class Server:
     def __init__(self, name, tmp_path, **env):
         self.port = free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.out = (tmp_path / f"{name}.log").open("w+")
         self.process = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", f"capstone.{name}:app", "--port", str(self.port),
-             "--log-config", str(ROOT / "log_config.json")],
-            env=os.environ | env, stdout=self.out, stderr=subprocess.STDOUT,
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                f"capstone.{name}:app",
+                "--port",
+                str(self.port),
+                "--log-config",
+                str(ROOT / "log_config.json"),
+            ],
+            env=os.environ | env,
+            stdout=self.out,
+            stderr=subprocess.STDOUT,
         )
         for _ in range(100):
             if '"Application startup complete' in self.read():
@@ -243,8 +297,14 @@ class Server:
         deadline = time.monotonic() + timeout
         while True:
             # every line must be JSON; the metric lines (EMF) are not log lines
-            found = [line for line in map(json.loads, self.read().splitlines()) if "_aws" not in line]
-            if path is None or any(l["details"].get("path") == path for l in found) or time.monotonic() > deadline:
+            found = [
+                line for line in map(json.loads, self.read().splitlines()) if "_aws" not in line
+            ]
+            if (
+                path is None
+                or any(l["details"].get("path") == path for l in found)
+                or time.monotonic() > deadline
+            ):
                 return found
             time.sleep(0.05)
 
@@ -274,20 +334,36 @@ def test_trace_id_crosses_coordinator_and_shard(servers, tmp_path):
     c = coordinator_server.url
     post = lambda path, body, **kw: httpx.post(c + path, json=body, trust_env=False, **kw)
     assert post("/create-table", {"name": "t", "partition_key": "id"}).status_code == 200
-    assert post("/register-shard", {"name": "s", "leader": shard_server.url, "followers": []}).status_code == 200
+    assert (
+        post(
+            "/register-shard", {"name": "s", "leader": shard_server.url, "followers": []}
+        ).status_code
+        == 200
+    )
     assert post("/join-shard", {"name": "s"}).status_code == 200
     trace = uuid.uuid4().hex
-    assert post("/create", {"table": "t", "record": {"id": "1"}}, headers={"X-Trace-Id": trace}).status_code == 200
+    assert (
+        post(
+            "/create", {"table": "t", "record": {"id": "1"}}, headers={"X-Trace-Id": trace}
+        ).status_code
+        == 200
+    )
 
     def request_line(server, path):
-        return [l for l in server.lines(path) if l["event"] == "request" and l["details"]["path"] == path][-1]
+        return [
+            l
+            for l in server.lines(path)
+            if l["event"] == "request" and l["details"]["path"] == path
+        ][-1]
 
     assert request_line(coordinator_server, "/create")["trace_id"] == trace
     assert request_line(shard_server, "/put")["trace_id"] == trace
 
 
 def test_all_lines_are_json_and_status_does_not_set_level(servers, tmp_path):
-    server = servers("coordinator", TABLES_FILE=str(tmp_path / "t.json"), SHARDS_FILE=str(tmp_path / "s.json"))
+    server = servers(
+        "coordinator", TABLES_FILE=str(tmp_path / "t.json"), SHARDS_FILE=str(tmp_path / "s.json")
+    )
     post = lambda path, body: httpx.post(server.url + path, json=body, trust_env=False).status_code
     assert post("/create-table", {"name": "t", "partition_key": "id"}) == 200
     assert post("/read", {"table": "nope", "key": {}}) == 404

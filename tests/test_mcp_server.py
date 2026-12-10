@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 import httpx
 import pytest
 from mcp import Client
@@ -15,8 +17,9 @@ COORDINATOR_ANSWERS = {
 @pytest.fixture
 def requests(monkeypatch):
     """Replace the coordinator by a fake that answers from a table and records the requests."""
+
     class Seen(list):
-        answers = dict(COORDINATOR_ANSWERS)
+        answers: ClassVar = dict(COORDINATOR_ANSWERS)
 
     seen = Seen()
     answers = seen.answers
@@ -26,7 +29,9 @@ def requests(monkeypatch):
         return answers[request.url.path]
 
     monkeypatch.setattr(
-        mcp_server, "client", httpx.AsyncClient(base_url="http://coordinator", transport=httpx.MockTransport(handler))
+        mcp_server,
+        "client",
+        httpx.AsyncClient(base_url="http://coordinator", transport=httpx.MockTransport(handler)),
     )
     return seen
 
@@ -66,7 +71,9 @@ async def test_missing_argument_is_rejected_before_any_request(requests):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("status, text", [(404, "record not found"), (404, "unknown table"), (503, "no shard")])
+@pytest.mark.parametrize(
+    "status, text", [(404, "record not found"), (404, "unknown table"), (503, "no shard")]
+)
 async def test_coordinator_error_reaches_the_agent(requests, status, text):
     requests.answers["/read"] = httpx.Response(status, json={"detail": text})
     async with Client(mcp_server.mcp) as agent:
@@ -82,7 +89,9 @@ async def test_server_survives_a_coordinator_that_is_down(requests, monkeypatch)
 
     good = mcp_server.client
     monkeypatch.setattr(
-        mcp_server, "client", httpx.AsyncClient(base_url="http://coordinator", transport=httpx.MockTransport(down))
+        mcp_server,
+        "client",
+        httpx.AsyncClient(base_url="http://coordinator", transport=httpx.MockTransport(down)),
     )
     async with Client(mcp_server.mcp) as agent:
         failed = await agent.call_tool("exists", {"table": "t", "key": {"id": "1"}})

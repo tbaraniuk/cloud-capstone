@@ -21,9 +21,7 @@ def test_ownership_does_not_depend_on_registration_order():
 def test_key_past_the_last_point_wraps_to_the_first():
     ring = Ring(SHARDS)
     last_hash = ring._points[-1][0]
-    key = next(
-        str(i) for i in range(1_000_000) if ring_hash(f"users\0{i}") > last_hash
-    )
+    key = next(str(i) for i in range(1_000_000) if ring_hash(f"users\0{i}") > last_hash)
     assert ring.lookup("users", key) == ring._points[0][1]
 
 
