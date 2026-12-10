@@ -17,9 +17,13 @@ benchmark = [
 dev = [
     "cfn-lint>=1.60.0",
     "pytest>=9.2.0",
+    "ruff>=0.17.7",
     {include-group = "benchmark"},
 ]
 
 [build-system]
 requires = ["uv_build>=0.13.8,<0.14"]
 build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100

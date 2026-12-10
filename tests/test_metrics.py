@@ -16,13 +16,18 @@ def lines(capsys):
 
 
 def test_emf_line_is_valid(capsys):
-    metrics.emit({"role": "leader", "shard": "a"}, {"Rows": (12, "Count"), "Latency": (3.5, "Milliseconds")})
+    metrics.emit(
+        {"role": "leader", "shard": "a"}, {"Rows": (12, "Count"), "Latency": (3.5, "Milliseconds")}
+    )
     (line,) = lines(capsys)
     (directive,) = line["_aws"]["CloudWatchMetrics"]
     assert isinstance(line["_aws"]["Timestamp"], int)
     assert directive["Namespace"] == "Capstone"
     assert directive["Dimensions"] == [["role", "shard"]]
-    assert directive["Metrics"] == [{"Name": "Rows", "Unit": "Count"}, {"Name": "Latency", "Unit": "Milliseconds"}]
+    assert directive["Metrics"] == [
+        {"Name": "Rows", "Unit": "Count"},
+        {"Name": "Latency", "Unit": "Milliseconds"},
+    ]
     # every name of the directive is a member of the root
     for name in [*directive["Dimensions"][0], *(m["Name"] for m in directive["Metrics"])]:
         assert name in line
@@ -32,7 +37,11 @@ def test_emf_line_is_valid(capsys):
 @pytest.fixture
 def app():
     app = FastAPI()
-    app.add_middleware(metrics.RequestMetrics, operations={"ok", "missing", "busy", "boom"}, dimensions={"role": "test"})
+    app.add_middleware(
+        metrics.RequestMetrics,
+        operations={"ok", "missing", "busy", "boom"},
+        dimensions={"role": "test"},
+    )
 
     @app.post("/ok")
     async def ok():
@@ -61,7 +70,10 @@ def app():
     return TestClient(app, raise_server_exceptions=False)
 
 
-@pytest.mark.parametrize("path, status, errors", [("ok", 200, 0), ("missing", 404, 0), ("busy", 503, 1), ("boom", 500, 1)])
+@pytest.mark.parametrize(
+    "path, status, errors",
+    [("ok", 200, 0), ("missing", 404, 0), ("busy", 503, 1), ("boom", 500, 1)],
+)
 def test_request_line(app, capsys, path, status, errors):
     assert app.post("/" + path).status_code == status
     (line,) = lines(capsys)
@@ -86,7 +98,10 @@ def test_other_paths_are_not_measured(app, capsys):
 def test_coordinator_measures_a_record_operation(capsys):
     coordinator_client = TestClient(coordinator.app)
     # an unknown table is a 404, which is not an error of the store
-    assert coordinator_client.post("/read", json={"table": "nope", "key": {"id": "1"}}).status_code == 404
+    assert (
+        coordinator_client.post("/read", json={"table": "nope", "key": {"id": "1"}}).status_code
+        == 404
+    )
     (line,) = [l for l in lines(capsys) if "Requests" in l]
     assert (line["role"], line["shard"], line["Errors"]) == ("coordinator", "-", 0)
 
@@ -102,7 +117,9 @@ def test_periodic_line_of_an_idle_node(capsys, monkeypatch):
     monkeypatch.setattr(metrics, "INTERVAL", 0.05)
 
     async def run():
-        task = asyncio.create_task(metrics.periodic({"role": "coordinator", "shard": "-"}, lambda: {"Rows": (7, "Count")}))
+        task = asyncio.create_task(
+            metrics.periodic({"role": "coordinator", "shard": "-"}, lambda: {"Rows": (7, "Count")})
+        )
         await asyncio.sleep(0.2)
         task.cancel()
 
@@ -149,6 +166,5 @@ def test_quorum_failure_line(capsys):
 def test_replica_without_a_name_does_not_start(monkeypatch):
     monkeypatch.setattr(shard, "ROLE", "follower")
     monkeypatch.delenv("SHARD_NAME", raising=False)
-    with pytest.raises(RuntimeError, match="SHARD_NAME"):
-        with TestClient(shard.app):
-            pass
+    with pytest.raises(RuntimeError, match="SHARD_NAME"), TestClient(shard.app):
+        pass

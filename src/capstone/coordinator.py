@@ -11,9 +11,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel
 
+from capstone.observability import metrics
 from capstone.observability.health import router as health_router
 from capstone.observability.jsonlog import APP_LOGGER, Event, TraceMiddleware, traced_client
-from capstone.observability import metrics
 from capstone.ring import Ring
 from capstone.rwlock import RWLock
 from capstone.shard import (
@@ -108,11 +108,14 @@ def register_table(table: CreateTableRequest) -> None:
       in the same directory, then rename it over TABLES_FILE
     - if the write fails, the table must not be registered
     """
-    if len(table.name) == 0 or len(table.partition_key) == 0 or table.sort_key == table.partition_key:
+    if (
+        len(table.name) == 0
+        or len(table.partition_key) == 0
+        or table.sort_key == table.partition_key
+    ):
         raise HTTPException(400)
-    if table.name in tables.keys():
+    if table.name in tables:
         raise HTTPException(409)
-    
 
     new_tables = tables.copy()
     new_tables[table.name] = table
@@ -291,7 +294,9 @@ app = FastAPI(lifespan=lifespan)
 app.add_exception_handler(RequestValidationError, invalid_body)
 app.add_middleware(TraceMiddleware)
 app.add_middleware(
-    metrics.RequestMetrics, operations={"create", "read", "exists", "delete"}, dimensions=METRIC_DIMENSIONS
+    metrics.RequestMetrics,
+    operations={"create", "read", "exists", "delete"},
+    dimensions=METRIC_DIMENSIONS,
 )
 app.include_router(health_router)
 
@@ -352,7 +357,13 @@ async def register_shard(request: RegisterShardRequest) -> Empty:
     shards[request.name] = shard
     logger.info(
         Event.SHARD_REGISTERED,
-        extra={"details": {"shard": request.name, "leader": request.leader, "followers": request.followers}},
+        extra={
+            "details": {
+                "shard": request.name,
+                "leader": request.leader,
+                "followers": request.followers,
+            }
+        },
     )
     return Empty()
 

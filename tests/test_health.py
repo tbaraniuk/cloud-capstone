@@ -2,11 +2,11 @@ import shutil
 
 import httpx
 import pytest
+from conftest import ShardProcesses, free_port
 from fastapi.testclient import TestClient
+from test_replication import wait_for
 
 from capstone import coordinator, shard
-from conftest import ShardProcesses, free_port
-from test_replication import wait_for
 
 
 def get(url, path):
@@ -27,15 +27,23 @@ def test_coordinator_ready(monkeypatch):
     client = TestClient(coordinator.app)
     monkeypatch.setattr(coordinator, "shards", {})
     assert client.get("/ready").status_code == 503
-    monkeypatch.setattr(coordinator, "shards", {"s": coordinator.Shard(leader="http://l", followers=[], joined=False)})
+    monkeypatch.setattr(
+        coordinator,
+        "shards",
+        {"s": coordinator.Shard(leader="http://l", followers=[], joined=False)},
+    )
     assert client.get("/ready").status_code == 503  # reported, not in the ring
-    monkeypatch.setattr(coordinator, "shards", {"s": coordinator.Shard(leader="http://l", followers=[], joined=True)})
+    monkeypatch.setattr(
+        coordinator,
+        "shards",
+        {"s": coordinator.Shard(leader="http://l", followers=[], joined=True)},
+    )
     assert client.get("/ready").json() == {"ready": True}
 
 
 def test_follower_ready_after_catching_up(start_server, tmp_path):
     replicas = ShardProcesses(start_server, tmp_path)
-    leader, follower, _ = replicas.urls
+    _, follower, _ = replicas.urls
     wait_for(lambda: get(follower, "/ready").status_code == 200)
 
     replicas.stop(0)  # the follower can not catch up from an empty disk

@@ -1,11 +1,11 @@
 from types import SimpleNamespace
 
 import pytest
+from conftest import ShardProcesses, wait_writable
 from fastapi.testclient import TestClient
 
 from capstone import coordinator
 from capstone.ring import Ring
-from conftest import ShardProcesses, wait_writable
 
 client = TestClient(coordinator.app)
 
@@ -27,10 +27,17 @@ def shard(start_server, tmp_path, monkeypatch):
     monkeypatch.setattr(
         coordinator,
         "shards",
-        {"a": coordinator.Shard(leader=processes.urls[0], followers=processes.urls[1:], joined=True)},
+        {
+            "a": coordinator.Shard(
+                leader=processes.urls[0], followers=processes.urls[1:], joined=True
+            )
+        },
     )
     monkeypatch.setattr(coordinator, "ring", Ring(["a"]))
-    assert client.post("/create-table", json={"name": "users", "partition_key": "id"}).status_code == 200
+    assert (
+        client.post("/create-table", json={"name": "users", "partition_key": "id"}).status_code
+        == 200
+    )
     return processes
 
 
@@ -104,17 +111,24 @@ class FakeLeader:
 @pytest.fixture
 def two_answers(shard, monkeypatch):
     """The two asked replicas answer different records; the one at offset 5 is newer."""
-    answers = {url: {"record": {"id": "1", "v": str(i)}, "offset": i + 4} for i, url in enumerate(shard.urls[:2])}
+    answers = {
+        url: {"record": {"id": "1", "v": str(i)}, "offset": i + 4}
+        for i, url in enumerate(shard.urls[:2])
+    }
 
     async def ask(address, path, body):
         return answers.get(address)
 
     monkeypatch.setattr(coordinator, "ask", ask)
-    monkeypatch.setattr(coordinator, "turns", {"a": 0})  # the pair of the leader and the first follower
+    monkeypatch.setattr(
+        coordinator, "turns", {"a": 0}
+    )  # the pair of the leader and the first follower
     return answers
 
 
-def test_different_records_are_returned_after_the_leader_confirmed(two_answers, monkeypatch, capsys):
+def test_different_records_are_returned_after_the_leader_confirmed(
+    two_answers, monkeypatch, capsys
+):
     leader = FakeLeader(200)
     monkeypatch.setattr(coordinator, "shard_client", leader)
     assert read().json() == {"record": {"id": "1", "v": "1"}}

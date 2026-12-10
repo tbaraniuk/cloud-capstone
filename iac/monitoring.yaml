@@ -2,10 +2,8 @@
 # The nodes write the metrics as EMF lines to the log group, so CloudWatch makes
 # them from the logs and no permission is needed for the tasks.
 #
-# The node alarms name the nodes of the app stack that run now: the coordinator
-# and the two standalone shards. When replicas are deployed (add-replication),
-# the `role` of a shard changes to `leader` or `follower`, so these alarms must
-# be changed with that deploy.
+# The node alarms name the roles of the app stack: the coordinator, the leader of
+# each shard, and the two followers of each shard.
 
 Parameters:
   LatencyP99Threshold:
@@ -44,13 +42,13 @@ Resources:
       TreatMissingData: breaching
       AlarmActions: [!Ref AlarmTopic]
 
-  Shard1DownAlarm:
+  Shard1LeaderDownAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
-      AlarmName: capstone-node-down-shard-1
+      AlarmName: capstone-node-down-shard-1-leader
       Namespace: Capstone
       MetricName: Heartbeat
-      Dimensions: [{Name: role, Value: standalone}, {Name: shard, Value: shard-1}]
+      Dimensions: [{Name: role, Value: leader}, {Name: shard, Value: shard-1}]
       Statistic: Sum
       Period: 60
       EvaluationPeriods: 2
@@ -59,13 +57,13 @@ Resources:
       TreatMissingData: breaching
       AlarmActions: [!Ref AlarmTopic]
 
-  Shard2DownAlarm:
+  Shard2LeaderDownAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
-      AlarmName: capstone-node-down-shard-2
+      AlarmName: capstone-node-down-shard-2-leader
       Namespace: Capstone
       MetricName: Heartbeat
-      Dimensions: [{Name: role, Value: standalone}, {Name: shard, Value: shard-2}]
+      Dimensions: [{Name: role, Value: leader}, {Name: shard, Value: shard-2}]
       Statistic: Sum
       Period: 60
       EvaluationPeriods: 2
@@ -90,7 +88,23 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlarmTopic]
 
-  # Only a leader writes ReplicationLag. Without replicas there is no data, and the alarm stays in INSUFFICIENT_DATA.
+  # The two followers of a shard write the same series (same role and shard), 6 heartbeats
+  # a minute each. The sum is about 12; 7 or less means one follower is down. No data: both.
+  Shard1FollowersDownAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: capstone-node-down-shard-1-follower
+      Namespace: Capstone
+      MetricName: Heartbeat
+      Dimensions: [{Name: role, Value: follower}, {Name: shard, Value: shard-1}]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 7
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlarmTopic]
+
   Shard1LagAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -104,6 +118,23 @@ Resources:
       Threshold: !Ref LagThreshold
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  # The two followers of a shard write the same series (same role and shard), 6 heartbeats
+  # a minute each. The sum is about 12; 7 or less means one follower is down. No data: both.
+  Shard2FollowersDownAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: capstone-node-down-shard-2-follower
+      Namespace: Capstone
+      MetricName: Heartbeat
+      Dimensions: [{Name: role, Value: follower}, {Name: shard, Value: shard-2}]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 7
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
       AlarmActions: [!Ref AlarmTopic]
 
   Shard2LagAlarm:

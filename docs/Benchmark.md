@@ -39,6 +39,9 @@ Fargate task of 1 vCPU and 2 GiB in the same private subnet
 creates a new HTTP client for every request, like `local`. Run on
 2026-12-10.
 
+The M2 baseline is the commit `2bd1ed1`: a new HTTP client for every
+request, no pool of 20 connections.
+
 ## Results: `local`
 
 | Workload | Users | Requests | Requests/s | p50, ms | p95, ms | p99, ms | Failures |

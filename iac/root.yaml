@@ -2,6 +2,11 @@
 # templates to S3 and rewrites TemplateURL to the S3 URL.
 
 Parameters:
+  ImageRepository:
+    Type: String
+    Default: ghcr.io/tbaraniuk/cloud-capstone
+  ImageDigest:
+    Type: String
   ImageTag:
     Type: String
 
@@ -18,6 +23,8 @@ Resources:
       Parameters:
         VpcId: !GetAtt Network.Outputs.VpcId
         PrivateSubnetId: !GetAtt Network.Outputs.PrivateSubnetAId
+        ImageRepository: !Ref ImageRepository
+        ImageDigest: !Ref ImageDigest
         ImageTag: !Ref ImageTag
 
   Monitoring:

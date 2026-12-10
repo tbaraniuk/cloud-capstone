@@ -19,9 +19,7 @@ class Ring:
     def __init__(self, addresses: list[str]):
         # sorted by (hash, address), so a hash tie does not depend on the input order
         self._points = sorted(
-            (ring_hash(f"{address}#{i}"), address)
-            for address in addresses
-            for i in range(VNODES)
+            (ring_hash(f"{address}#{i}"), address) for address in addresses for i in range(VNODES)
         )
         self._hashes = [point_hash for point_hash, _ in self._points]
 
@@ -36,6 +34,5 @@ class Ring:
             return None
 
         hash_input = ring_hash(f"{table}\0" + partition_key)
-        
+
         return self._points[bisect_left(self._hashes, hash_input) % len(self._hashes)][1]
-        

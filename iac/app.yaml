@@ -1,12 +1,19 @@
-# Coordinator and two shards on ECS Fargate, with EFS and Cloud Map
-# (change move-to-ecs-fargate). Child stack of root.yaml.
+# Coordinator and two shards of three replicas on ECS Fargate, with EFS and Cloud Map
 
 Parameters:
   VpcId:
     Type: AWS::EC2::VPC::Id
   PrivateSubnetId:
     Type: AWS::EC2::Subnet::Id
+  ImageRepository:
+    Type: String
+    Description: Image without tag or digest
+  ImageDigest:
+    # the tag can be moved to another image, the digest cannot
+    Type: String
+    AllowedPattern: "sha256:[0-9a-f]{64}"
   ImageTag:
+    # only the version that the nodes report (BUILD_VERSION)
     Type: String
   NamespaceName:
     # private DNS names: <service>.<NamespaceName>
@@ -48,6 +55,16 @@ Resources:
     Type: AWS::EC2::SecurityGroupIngress
     Properties:
       GroupId: !Ref CoordinatorSecurityGroup
+      SourceSecurityGroupId: !Ref ShardSecurityGroup
+      IpProtocol: tcp
+      FromPort: 8080
+      ToPort: 8080
+
+  # The followers fetch from the leader, and a leader with an empty disk asks the followers.
+  ShardFromShards:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref ShardSecurityGroup
       SourceSecurityGroupId: !Ref ShardSecurityGroup
       IpProtocol: tcp
       FromPort: 8080
@@ -108,26 +125,6 @@ Resources:
     Type: AWS::ServiceDiscovery::Service
     Properties:
       Name: coordinator
-      NamespaceId: !GetAtt Namespace.Id
-      DnsConfig:
-        RoutingPolicy: MULTIVALUE
-        DnsRecords: [{Type: A, TTL: 10}]
-      HealthCheckCustomConfig: {FailureThreshold: 1}
-
-  Shard1Discovery:
-    Type: AWS::ServiceDiscovery::Service
-    Properties:
-      Name: shard-1
-      NamespaceId: !GetAtt Namespace.Id
-      DnsConfig:
-        RoutingPolicy: MULTIVALUE
-        DnsRecords: [{Type: A, TTL: 10}]
-      HealthCheckCustomConfig: {FailureThreshold: 1}
-
-  Shard2Discovery:
-    Type: AWS::ServiceDiscovery::Service
-    Properties:
-      Name: shard-2
       NamespaceId: !GetAtt Namespace.Id
       DnsConfig:
         RoutingPolicy: MULTIVALUE
@@ -202,7 +199,7 @@ Resources:
             AuthorizationConfig: {AccessPointId: !Ref CoordinatorAccessPoint, IAM: DISABLED}
       ContainerDefinitions:
         - Name: coordinator
-          Image: !Sub ghcr.io/tbaraniuk/cloud-capstone:${ImageTag}
+          Image: !Sub ${ImageRepository}@${ImageDigest}
           Command: [uvicorn, "capstone.coordinator:app", --host, 0.0.0.0, --port, "8080", --log-config, log_config.json]
           PortMappings: [{ContainerPort: 8080}]
           Environment:
@@ -236,96 +233,146 @@ Resources:
           SecurityGroups: [!Ref CoordinatorSecurityGroup]
       ServiceRegistries: [{RegistryArn: !GetAtt CoordinatorDiscovery.Arn}]
 
-  # --- shards ---
-  # A shard keeps its rows in memory, so a replaced task starts empty (until M3).
+  # --- replicas ---
+  # Each shard has a leader (a) and two followers (b, c), one task each.
 
-  Shard1TaskDefinition:
-    Type: AWS::ECS::TaskDefinition
+  Shard1A:
+    Type: AWS::CloudFormation::Stack
     Properties:
-      Family: capstone-shard-1
-      RequiresCompatibilities: [FARGATE]
-      NetworkMode: awsvpc
-      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
-      Cpu: !Ref Cpu
-      Memory: !Ref Memory
-      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
-      TaskRoleArn: !GetAtt TaskRole.Arn
-      ContainerDefinitions:
-        - Name: shard
-          Image: !Sub ghcr.io/tbaraniuk/cloud-capstone:${ImageTag}
-          Command: [uvicorn, "capstone.shard:app", --host, 0.0.0.0, --port, "8080", --log-config, log_config.json]
-          PortMappings: [{ContainerPort: 8080}]
-          Environment:
-            - {Name: COORDINATOR_URL, Value: !Sub "http://coordinator.${NamespaceName}:8080"}
-            - {Name: SHARD_NAME, Value: shard-1}
-            - {Name: SHARD_ADDRESS, Value: !Sub "http://shard-1.${NamespaceName}:8080"}
-            - {Name: BUILD_VERSION, Value: !Ref ImageTag}
-          LogConfiguration:
-            LogDriver: awslogs
-            Options:
-              awslogs-group: !Ref LogGroup
-              awslogs-region: !Ref AWS::Region
-              awslogs-stream-prefix: shard-1
+      TemplateURL: replica.yaml
+      Parameters:
+        ShardName: shard-1
+        ReplicaName: shard-1-a
+        LeaderName: shard-1-a
+        NamespaceId: !GetAtt Namespace.Id
+        NamespaceName: !Ref NamespaceName
+        CoordinatorUrl: !Sub "http://coordinator.${NamespaceName}:8080"
+        Cluster: !Ref Cluster
+        SubnetId: !Ref PrivateSubnetId
+        SecurityGroupId: !Ref ShardSecurityGroup
+        ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+        TaskRoleArn: !GetAtt TaskRole.Arn
+        LogGroup: !Ref LogGroup
+        ImageRepository: !Ref ImageRepository
+        ImageDigest: !Ref ImageDigest
+        ImageTag: !Ref ImageTag
+        Cpu: !Ref Cpu
+        Memory: !Ref Memory
 
-  Shard1Service:
-    Type: AWS::ECS::Service
+  Shard1B:
+    Type: AWS::CloudFormation::Stack
     Properties:
-      Cluster: !Ref Cluster
-      LaunchType: FARGATE
-      DesiredCount: 1
-      TaskDefinition: !Ref Shard1TaskDefinition
-      EnableExecuteCommand: true
-      DeploymentConfiguration: {MinimumHealthyPercent: 0, MaximumPercent: 100, DeploymentCircuitBreaker: {Enable: true, Rollback: true}}
-      NetworkConfiguration:
-        AwsvpcConfiguration:
-          AssignPublicIp: DISABLED
-          Subnets: [!Ref PrivateSubnetId]
-          SecurityGroups: [!Ref ShardSecurityGroup]
-      ServiceRegistries: [{RegistryArn: !GetAtt Shard1Discovery.Arn}]
+      TemplateURL: replica.yaml
+      Parameters:
+        ShardName: shard-1
+        ReplicaName: shard-1-b
+        LeaderName: shard-1-a
+        NamespaceId: !GetAtt Namespace.Id
+        NamespaceName: !Ref NamespaceName
+        CoordinatorUrl: !Sub "http://coordinator.${NamespaceName}:8080"
+        Cluster: !Ref Cluster
+        SubnetId: !Ref PrivateSubnetId
+        SecurityGroupId: !Ref ShardSecurityGroup
+        ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+        TaskRoleArn: !GetAtt TaskRole.Arn
+        LogGroup: !Ref LogGroup
+        ImageRepository: !Ref ImageRepository
+        ImageDigest: !Ref ImageDigest
+        ImageTag: !Ref ImageTag
+        Cpu: !Ref Cpu
+        Memory: !Ref Memory
 
-  Shard2TaskDefinition:
-    Type: AWS::ECS::TaskDefinition
+  Shard1C:
+    Type: AWS::CloudFormation::Stack
     Properties:
-      Family: capstone-shard-2
-      RequiresCompatibilities: [FARGATE]
-      NetworkMode: awsvpc
-      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
-      Cpu: !Ref Cpu
-      Memory: !Ref Memory
-      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
-      TaskRoleArn: !GetAtt TaskRole.Arn
-      ContainerDefinitions:
-        - Name: shard
-          Image: !Sub ghcr.io/tbaraniuk/cloud-capstone:${ImageTag}
-          Command: [uvicorn, "capstone.shard:app", --host, 0.0.0.0, --port, "8080", --log-config, log_config.json]
-          PortMappings: [{ContainerPort: 8080}]
-          Environment:
-            - {Name: COORDINATOR_URL, Value: !Sub "http://coordinator.${NamespaceName}:8080"}
-            - {Name: SHARD_NAME, Value: shard-2}
-            - {Name: SHARD_ADDRESS, Value: !Sub "http://shard-2.${NamespaceName}:8080"}
-            - {Name: BUILD_VERSION, Value: !Ref ImageTag}
-          LogConfiguration:
-            LogDriver: awslogs
-            Options:
-              awslogs-group: !Ref LogGroup
-              awslogs-region: !Ref AWS::Region
-              awslogs-stream-prefix: shard-2
+      TemplateURL: replica.yaml
+      Parameters:
+        ShardName: shard-1
+        ReplicaName: shard-1-c
+        LeaderName: shard-1-a
+        NamespaceId: !GetAtt Namespace.Id
+        NamespaceName: !Ref NamespaceName
+        CoordinatorUrl: !Sub "http://coordinator.${NamespaceName}:8080"
+        Cluster: !Ref Cluster
+        SubnetId: !Ref PrivateSubnetId
+        SecurityGroupId: !Ref ShardSecurityGroup
+        ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+        TaskRoleArn: !GetAtt TaskRole.Arn
+        LogGroup: !Ref LogGroup
+        ImageRepository: !Ref ImageRepository
+        ImageDigest: !Ref ImageDigest
+        ImageTag: !Ref ImageTag
+        Cpu: !Ref Cpu
+        Memory: !Ref Memory
 
-  Shard2Service:
-    Type: AWS::ECS::Service
+  Shard2A:
+    Type: AWS::CloudFormation::Stack
     Properties:
-      Cluster: !Ref Cluster
-      LaunchType: FARGATE
-      DesiredCount: 1
-      TaskDefinition: !Ref Shard2TaskDefinition
-      EnableExecuteCommand: true
-      DeploymentConfiguration: {MinimumHealthyPercent: 0, MaximumPercent: 100, DeploymentCircuitBreaker: {Enable: true, Rollback: true}}
-      NetworkConfiguration:
-        AwsvpcConfiguration:
-          AssignPublicIp: DISABLED
-          Subnets: [!Ref PrivateSubnetId]
-          SecurityGroups: [!Ref ShardSecurityGroup]
-      ServiceRegistries: [{RegistryArn: !GetAtt Shard2Discovery.Arn}]
+      TemplateURL: replica.yaml
+      Parameters:
+        ShardName: shard-2
+        ReplicaName: shard-2-a
+        LeaderName: shard-2-a
+        NamespaceId: !GetAtt Namespace.Id
+        NamespaceName: !Ref NamespaceName
+        CoordinatorUrl: !Sub "http://coordinator.${NamespaceName}:8080"
+        Cluster: !Ref Cluster
+        SubnetId: !Ref PrivateSubnetId
+        SecurityGroupId: !Ref ShardSecurityGroup
+        ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+        TaskRoleArn: !GetAtt TaskRole.Arn
+        LogGroup: !Ref LogGroup
+        ImageRepository: !Ref ImageRepository
+        ImageDigest: !Ref ImageDigest
+        ImageTag: !Ref ImageTag
+        Cpu: !Ref Cpu
+        Memory: !Ref Memory
+
+  Shard2B:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: replica.yaml
+      Parameters:
+        ShardName: shard-2
+        ReplicaName: shard-2-b
+        LeaderName: shard-2-a
+        NamespaceId: !GetAtt Namespace.Id
+        NamespaceName: !Ref NamespaceName
+        CoordinatorUrl: !Sub "http://coordinator.${NamespaceName}:8080"
+        Cluster: !Ref Cluster
+        SubnetId: !Ref PrivateSubnetId
+        SecurityGroupId: !Ref ShardSecurityGroup
+        ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+        TaskRoleArn: !GetAtt TaskRole.Arn
+        LogGroup: !Ref LogGroup
+        ImageRepository: !Ref ImageRepository
+        ImageDigest: !Ref ImageDigest
+        ImageTag: !Ref ImageTag
+        Cpu: !Ref Cpu
+        Memory: !Ref Memory
+
+  Shard2C:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: replica.yaml
+      Parameters:
+        ShardName: shard-2
+        ReplicaName: shard-2-c
+        LeaderName: shard-2-a
+        NamespaceId: !GetAtt Namespace.Id
+        NamespaceName: !Ref NamespaceName
+        CoordinatorUrl: !Sub "http://coordinator.${NamespaceName}:8080"
+        Cluster: !Ref Cluster
+        SubnetId: !Ref PrivateSubnetId
+        SecurityGroupId: !Ref ShardSecurityGroup
+        ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+        TaskRoleArn: !GetAtt TaskRole.Arn
+        LogGroup: !Ref LogGroup
+        ImageRepository: !Ref ImageRepository
+        ImageDigest: !Ref ImageDigest
+        ImageTag: !Ref ImageTag
+        Cpu: !Ref Cpu
+        Memory: !Ref Memory
 
   # --- client ---
   # Not a service: start it with `aws ecs run-task --enable-execute-command`,
@@ -345,7 +392,7 @@ Resources:
       TaskRoleArn: !GetAtt TaskRole.Arn
       ContainerDefinitions:
         - Name: client
-          Image: !Sub ghcr.io/tbaraniuk/cloud-capstone:${ImageTag}
+          Image: !Sub ${ImageRepository}@${ImageDigest}
           Command: [sleep, infinity]
           LogConfiguration:
             LogDriver: awslogs

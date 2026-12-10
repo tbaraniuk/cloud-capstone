@@ -85,4 +85,3 @@ again with the previous SHA.
   burstable and 1 GiB; the smallest Fargate size is 0.25 vCPU and 0.5 GiB.
 - What the client task runs: the app image with `sleep infinity`, or an
   image with a client tool.
-- Whether the new ADR edits ADR-0007 or is a new file.

@@ -9,6 +9,7 @@ sends the next request as soon as the previous answer arrives.
 
 import itertools
 import random
+from typing import ClassVar
 
 from load import RECORDS, TABLE, key, record
 from locust import HttpUser
@@ -36,8 +37,8 @@ class Workload(HttpUser):
 
 
 class WorkloadA(Workload):
-    tasks = {Workload.read: 50, Workload.update: 50}
+    tasks: ClassVar = {Workload.read: 50, Workload.update: 50}
 
 
 class WorkloadB(Workload):
-    tasks = {Workload.read: 95, Workload.update: 5}
+    tasks: ClassVar = {Workload.read: 95, Workload.update: 5}

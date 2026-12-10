@@ -4,11 +4,11 @@ import time
 
 import httpx
 import pytest
+from conftest import ShardProcesses, free_port, wait_writable
 from fastapi.testclient import TestClient
 
 from capstone import coordinator
 from capstone.ring import Ring
-from conftest import ShardProcesses, free_port, wait_writable
 
 client = TestClient(coordinator.app)
 
@@ -28,7 +28,10 @@ def empty_coordinator(tmp_path, monkeypatch):
     monkeypatch.setattr(coordinator, "turns", {})
     monkeypatch.setattr(coordinator, "ring", Ring([]))
     monkeypatch.setattr(coordinator, "lock", coordinator.RWLock())
-    assert client.post("/create-table", json={"name": "users", "partition_key": "id"}).status_code == 200
+    assert (
+        client.post("/create-table", json={"name": "users", "partition_key": "id"}).status_code
+        == 200
+    )
 
 
 class Shard:
@@ -51,7 +54,9 @@ def new_shard(start_server, tmp_path_factory):
 
 
 def report(name, leader, followers):
-    return client.post("/register-shard", json={"name": name, "leader": leader, "followers": followers}).status_code
+    return client.post(
+        "/register-shard", json={"name": name, "leader": leader, "followers": followers}
+    ).status_code
 
 
 def register(shard):
@@ -133,13 +138,16 @@ def test_stale_copies_are_not_brought_back(new_shard, shard_client):
     assert register(first) == 200 and register(second) == 200
     old, new = Ring(["a", "b"]), Ring(["a", "b", "c"])
     # two keys that will move to the third shard
-    deleted, replaced = [
-        str(i) for i in range(1000) if new.lookup("users", str(i)) == "c"
-    ][:2]
+    deleted, replaced = [str(i) for i in range(1000) if new.lookup("users", str(i)) == "c"][:2]
     create({"id": replaced, "v": "new"})
     for key in (deleted, replaced):
         other = second if old.lookup("users", key) == "a" else first
-        row = {"table": "users", "partition_key": key, "sort_key": "", "record": {"id": key, "v": "stale"}}
+        row = {
+            "table": "users",
+            "partition_key": key,
+            "sort_key": "",
+            "record": {"id": key, "v": "stale"},
+        }
         assert shard_client.post(f"{other.leader}/put", json=row).status_code == 200
 
     assert register(third) == 200
@@ -191,9 +199,10 @@ def test_record_request_waits_for_the_exclusive_lock(new_shard, monkeypatch):
 
     async def scenario():
         transport = httpx.ASGITransport(app=coordinator.app)
-        async with httpx.AsyncClient(trust_env=False) as shards, httpx.AsyncClient(
-            transport=transport, base_url="http://c"
-        ) as c:
+        async with (
+            httpx.AsyncClient(trust_env=False) as shards,
+            httpx.AsyncClient(transport=transport, base_url="http://c") as c,
+        ):
             # the shared client of the module belongs to another event loop
             monkeypatch.setattr(coordinator, "shard_client", shards)
             async with coordinator.lock.exclusive():
@@ -218,7 +227,12 @@ def test_readers_share_and_a_waiting_writer_goes_before_new_readers():
                 await release.wait()
 
         tasks = []
-        for mode, name in [(lock.shared, "r1"), (lock.shared, "r2"), (lock.exclusive, "w"), (lock.shared, "r3")]:
+        for mode, name in [
+            (lock.shared, "r1"),
+            (lock.shared, "r2"),
+            (lock.exclusive, "w"),
+            (lock.shared, "r3"),
+        ]:
             tasks.append(asyncio.create_task(hold(mode, name)))
             await asyncio.sleep(0.01)
         assert order == ["r1", "r2"]
@@ -257,7 +271,9 @@ def test_self_registration_and_coordinator_restart(start_server, shard_client, t
         return shard_client.post(url + path, json=body)
 
     def start_self_registering_shard(name):
-        processes = ShardProcesses(start_server, tmp_path_factory.mktemp(name), coordinator_url=url, name=name)
+        processes = ShardProcesses(
+            start_server, tmp_path_factory.mktemp(name), coordinator_url=url, name=name
+        )
         wait_for_shard(tmp_path / "s.json", name)
         return Shard(name, processes)
 
@@ -272,7 +288,9 @@ def test_self_registration_and_coordinator_restart(start_server, shard_client, t
     process.wait()
     start_server("coordinator", port, env)
     for key in KEYS:
-        assert call("/read", {"table": "users", "key": {"id": key}}).json() == {"record": records()[key]}
+        assert call("/read", {"table": "users", "key": {"id": key}}).json() == {
+            "record": records()[key]
+        }
     assert_each_row_on_its_owner(shard_client, [first, second], records())
 
 
@@ -283,15 +301,23 @@ def test_leader_counts_followers_only_after_the_coordinator_accepted_the_list(
     port = free_port()
     url = f"http://127.0.0.1:{port}"
     shards_file = tmp_path / "s.json"
-    processes = ShardProcesses(start_server, tmp_path_factory.mktemp("a"), coordinator_url=url, name="a")
+    processes = ShardProcesses(
+        start_server, tmp_path_factory.mktemp("a"), coordinator_url=url, name="a"
+    )
     leader = processes.urls[0]
     entry = {"table": "users", "partition_key": "1", "sort_key": "", "record": {"id": "1"}}
 
     time.sleep(2)  # the first reports fail: nothing listens on the coordinator port
     assert processes.processes[0].poll() is None
     assert shard_client.post(f"{leader}/scan").status_code == 200
-    assert shard_client.post(f"{leader}/put", json=entry).status_code == 504  # no follower is counted
+    assert (
+        shard_client.post(f"{leader}/put", json=entry).status_code == 504
+    )  # no follower is counted
 
-    start_server("coordinator", port, {"TABLES_FILE": str(tmp_path / "t.json"), "SHARDS_FILE": str(shards_file)})
+    start_server(
+        "coordinator",
+        port,
+        {"TABLES_FILE": str(tmp_path / "t.json"), "SHARDS_FILE": str(shards_file)},
+    )
     wait_for_file(shards_file, '"joined": true')
     assert shard_client.post(f"{leader}/put", json=entry).status_code == 200

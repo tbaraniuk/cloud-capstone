@@ -1,10 +1,10 @@
 import httpx
 import pytest
+from conftest import ShardProcesses, free_port, wait_writable
 from fastapi.testclient import TestClient
 
 from capstone import coordinator
 from capstone.ring import Ring
-from conftest import ShardProcesses, free_port, wait_writable
 
 client = TestClient(coordinator.app)
 shard_client = httpx.Client(trust_env=False)
@@ -34,7 +34,9 @@ def shard_processes(start_server, tmp_path_factory):
 def cluster(shard_processes, tmp_path, monkeypatch):
     """The leader addresses by shard name."""
     monkeypatch.setattr(coordinator, "TABLES_FILE", tmp_path / "tables.json")
-    monkeypatch.setattr(coordinator, "shards", {name: replica_set(p) for name, p in shard_processes.items()})
+    monkeypatch.setattr(
+        coordinator, "shards", {name: replica_set(p) for name, p in shard_processes.items()}
+    )
     monkeypatch.setattr(coordinator, "ring", Ring(list(shard_processes)))
     monkeypatch.setattr(coordinator, "turns", {})
     coordinator.tables.clear()
@@ -48,7 +50,9 @@ def cluster(shard_processes, tmp_path, monkeypatch):
     # the shards live for the whole module, so empty them after each test
     for address in (p.urls[0] for p in shard_processes.values()):
         for line in shard_client.post(f"{address}/scan").iter_lines():
-            shard_client.post(f"{address}/delete", content=line, headers={"content-type": "application/json"})
+            shard_client.post(
+                f"{address}/delete", content=line, headers={"content-type": "application/json"}
+            )
 
 
 def call(operation, table, data):
@@ -58,7 +62,9 @@ def call(operation, table, data):
 
 def holders(addresses, table, partition_key):
     body = {"table": table, "partition_key": partition_key, "sort_key": ""}
-    return [a for a in addresses if shard_client.post(f"{a}/exists", json=body).json()["exists"]]  # leaders
+    return [
+        a for a in addresses if shard_client.post(f"{a}/exists", json=body).json()["exists"]
+    ]  # leaders
 
 
 def test_record_is_stored_only_on_its_owner(cluster):
@@ -128,7 +134,11 @@ def test_empty_ring_is_503(monkeypatch, operation):
 
 def test_unreachable_owner_is_503_and_no_other_shard_is_used(cluster, monkeypatch):
     dead = [f"http://127.0.0.1:{free_port()}" for _ in range(3)]
-    monkeypatch.setitem(coordinator.shards, "dead", coordinator.Shard(leader=dead[0], followers=dead[1:], joined=True))
+    monkeypatch.setitem(
+        coordinator.shards,
+        "dead",
+        coordinator.Shard(leader=dead[0], followers=dead[1:], joined=True),
+    )
     monkeypatch.setattr(coordinator, "ring", Ring(["a", "dead"]))
     user_id = next(
         str(i) for i in range(1000) if coordinator.ring.lookup("users", str(i)) == "dead"

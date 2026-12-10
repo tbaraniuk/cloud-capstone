@@ -1,5 +1,3 @@
-> **Draft.** Not ready to apply: see design.md, Open Questions.
-
 ## Why
 
 M3 tasks 1–4 ask for 3+ replicas per shard, a replicated log, balanced reads
