@@ -1,0 +1,110 @@
+# One replica of a shard: a Cloud Map name, a task definition, and a service with one task.
+# Child stack of app.yaml, used six times. The log and the snapshot are in /data on the
+# ephemeral storage of the task: a replaced task starts empty and catches up from the
+# leader (ADR-0008).
+
+Parameters:
+  ShardName:
+    Type: String
+    Description: For example shard-1
+  ReplicaName:
+    Type: String
+    Description: Cloud Map name of this replica, for example shard-1-a
+  LeaderName:
+    Type: String
+    Description: Cloud Map name of the leader of the shard. A follower fetches from it. The replica whose ReplicaName equals LeaderName is the leader.
+  NamespaceId:
+    Type: String
+  NamespaceName:
+    Type: String
+  CoordinatorUrl:
+    Type: String
+  Cluster:
+    Type: String
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+  SecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  ExecutionRoleArn:
+    Type: String
+  TaskRoleArn:
+    Type: String
+  LogGroup:
+    Type: String
+  ImageRepository:
+    Type: String
+    Description: Image without tag or digest
+  ImageDigest:
+    # the tag can be moved to another image, the digest cannot
+    Type: String
+    AllowedPattern: "sha256:[0-9a-f]{64}"
+  ImageTag:
+    # only the version that the nodes report (BUILD_VERSION)
+    Type: String
+  Cpu:
+    Type: String
+  Memory:
+    Type: String
+
+Conditions:
+  IsLeader: !Equals [!Ref ReplicaName, !Ref LeaderName]
+
+Resources:
+  Discovery:
+    Type: AWS::ServiceDiscovery::Service
+    Properties:
+      Name: !Ref ReplicaName
+      NamespaceId: !Ref NamespaceId
+      DnsConfig:
+        RoutingPolicy: MULTIVALUE
+        DnsRecords: [{Type: A, TTL: 10}]
+      HealthCheckCustomConfig: {FailureThreshold: 1}
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub capstone-${ReplicaName}
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
+      Cpu: !Ref Cpu
+      Memory: !Ref Memory
+      ExecutionRoleArn: !Ref ExecutionRoleArn
+      TaskRoleArn: !Ref TaskRoleArn
+      ContainerDefinitions:
+        - Name: shard
+          Image: !Sub ${ImageRepository}@${ImageDigest}
+          Command: [uvicorn, "capstone.shard:app", --host, 0.0.0.0, --port, "8080", --log-config, log_config.json]
+          PortMappings: [{ContainerPort: 8080}]
+          Environment:
+            - {Name: ROLE, Value: !If [IsLeader, leader, follower]}
+            - {Name: SHARD_NAME, Value: !Ref ShardName}
+            - {Name: SHARD_ADDRESS, Value: !Sub "http://${ReplicaName}.${NamespaceName}:8080"}
+            - {Name: DATA_DIR, Value: /data}
+            - {Name: BUILD_VERSION, Value: !Ref ImageTag}
+            - !If
+              - IsLeader
+              - {Name: COORDINATOR_URL, Value: !Ref CoordinatorUrl}
+              - {Name: LEADER_ADDRESS, Value: !Sub "http://${LeaderName}.${NamespaceName}:8080"}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: !Ref ReplicaName
+
+  Service:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref Cluster
+      LaunchType: FARGATE
+      DesiredCount: 1
+      TaskDefinition: !Ref TaskDefinition
+      EnableExecuteCommand: true
+      DeploymentConfiguration: {MinimumHealthyPercent: 0, MaximumPercent: 100, DeploymentCircuitBreaker: {Enable: true, Rollback: true}}
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: [!Ref SubnetId]
+          SecurityGroups: [!Ref SecurityGroupId]
+      ServiceRegistries: [{RegistryArn: !GetAtt Discovery.Arn}]
