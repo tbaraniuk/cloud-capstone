@@ -1,9 +1,7 @@
-> **Draft.** Some tasks depend on the Open Questions of design.md.
-
 ## 1. Before code
 
-- [ ] 1.1 Answer the Open Questions of design.md and update the ADRs, specs, and tasks; verify no open question remains
-- [ ] 1.2 Record the M2 baseline or the commit it will be measured on; verify it is written down
+- [x] 1.1 Answer the Open Questions of design.md and update the ADRs, specs, and tasks; verify no open question remains
+- [x] 1.2 Record the M2 baseline or the commit it will be measured on; verify it is written down
 
 ## 2. Log
 
@@ -28,7 +26,7 @@
 
 ## 5. Deploy
 
-- [ ] 5.1 Check the Fargate task limit and update the budget; verify the result is in `docs/`
+- [x] 5.1 Check the Fargate task limit and update the budget; verify the result is in `docs/`
 - [ ] 5.2 Six replica services (one task each), replica security group rules; verify `cfn-lint` and a deploy
 - [ ] 5.3 Stop a follower and then a leader on AWS; verify the behaviour of the specs and no confirmed record is lost
 - [ ] 5.4 Update `README.md`; verify by following it

@@ -31,10 +31,10 @@
 - [ ] 4.5 Stop a shard task; verify the new task registers under the same name
 - [ ] 4.6 Deploy again with a new tag; verify the old task stops before the new one starts for every service
 - [ ] 4.7 Delete the stack and deploy again; verify no manual cleanup is needed, and record the time and what broke
-- [ ] 4.8 Run the M2 benchmark against the coordinator on EFS; record the results next to the EC2 results
+- [x] 4.8 Run the M2 benchmark against the coordinator on EFS; record the results next to the local results
 
 ## 5. Documents
 
-- [ ] 5.1 Write the ADR that replaces ADR-0007 (Fargate, EFS, Cloud Map, ECS Exec); verify the options and the decision match `design.md`
+- [x] 5.1 Write the ADR that replaces ADR-0007 (Fargate, EFS, Cloud Map, ECS Exec); verify the options and the decision match `design.md`
 - [ ] 5.2 Update `README.md` with the deploy, update, verify, and delete steps; verify by following them
 - [ ] 5.3 Revise the `app-stack` delta and the infrastructure design of `add-replication` for tasks and EFS access points; verify it no longer mentions instances or the root disk

@@ -118,6 +118,6 @@ acknowledges the entry, and the leader before it sends the entry. `fsync` is cal
   added later.
 - A replica with a damaged log does not start.
 - While `fsync` runs, the replica serves no other request, reads included.
-- The number of entries in a segment is not chosen yet.
+- A segment has 1000 entries.
 - If `fsync` limits the throughput in the Locust benchmark results, group
   commit can replace it without a format change.

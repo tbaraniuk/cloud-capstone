@@ -1,5 +1,3 @@
-> **Draft.** Resolve the Open Questions before applying.
-
 ## Context
 
 See proposal.md - Why. ADR-0008 fixes the static leader, pull with long polling, N = 3, W = 2,
@@ -35,8 +33,10 @@ only what the code needs on top of them.
 - `/get` and `/exists` of a replica answer 200 also when the record is
   missing, because "not found" carries an offset.
 - Migration calls `/scan`, `/put`, and `/delete` on leaders only.
-- Provisional timeouts (open question 1): the coordinator request 10 s, a
-  write and `/commit` 5 s, a held request 5 s, follower removal 15 s.
+- Timeouts: the coordinator request to a shard 10 s (connect 2 s), a
+  write and `/commit` 5 s, a held request 5 s, the silence of the leader at
+  a follower 10 s (the read timeout of `/fetch`), follower removal 15 s. A
+  segment has 1000 entries.
 - The shard runs with one worker process (ADR-0009, Ordering).
 
 ### Registration: report first, then join
@@ -104,10 +104,3 @@ start). Decided for now: ephemeral storage only.
 
 Rows of M2 are in memory only, so there is no data to move: delete the stack
 and deploy again. Rollback: deploy the previous image tag and template.
-
-## Open Questions
-
-1. **Timeouts:** hold time of a request, follower removal, silence of the
-   leader at a follower, write, read, and `/commit`. The write timeout must be shorter than the coordinator request
-   timeout.
-2. **Entries per segment** (open in ADR-0009).

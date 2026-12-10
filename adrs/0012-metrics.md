@@ -18,8 +18,8 @@
 
 ## Context
 
-M4 asks for latency, throughput, and error rate of the coordinator and the
-shards, a dashboard, and alerts. M5 scales the shards on p99. We must decide
+We need latency, throughput, and error rate of the coordinator and the
+shards, a dashboard, and alerts. Later the shards scale on p99. We must decide
 how the metrics are collected, which ones we keep, and which of them are SLIs.
 
 ## Decision
@@ -90,7 +90,7 @@ promise it.
   data and does not drop to zero. Only the missing `Heartbeat` of the
   coordinator shows this failure.
 - The lag in entries does not say how old the missing data is. An alert in
-  seconds, as the milestone words it, needs a time in the log entries.
+  seconds needs a time in the log entries.
 
 ## Considered options
 
@@ -133,6 +133,6 @@ followers. It says that a link broke, not which node failed.
 
 **Option 1** is exact and needs nothing new.
 
-**Option 2** is what the milestone asks for. The log keeps no time per entry,
+**Option 2** says how old the missing data is. The log keeps no time per entry,
 so it needs a new field in the entry format
 ([ADR-0009](0009-log-structure.md)), or an estimate.

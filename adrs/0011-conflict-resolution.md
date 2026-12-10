@@ -9,7 +9,7 @@
 
 ## Context
 
-M4 asks for record versions and a conflict resolution strategy, LWW at least.
+The store needs record versions and a conflict resolution strategy.
 Each shard has one static leader. The leader gives each write the next
 offset, and a follower stores entries only in that order (ADR-0008). We must
 decide what the version is and what LWW means here.
