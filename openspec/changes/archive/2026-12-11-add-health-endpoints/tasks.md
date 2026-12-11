@@ -7,4 +7,4 @@
 ## 2. Deploy
 
 - [x] 2.1 Add `BUILD_VERSION: !Ref ImageTag` to the coordinator and the two shard task definitions in `iac/app.yaml`; verify `cfn-lint` passes
-- [ ] 2.2 After deploy, call `/version` of a node from the client task; verify it returns the tag of the deploy
+- [x] 2.2 After deploy, call `/version` of a node from the client task; verify it returns the tag of the deploy

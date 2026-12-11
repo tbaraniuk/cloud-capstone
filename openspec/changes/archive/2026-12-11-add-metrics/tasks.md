@@ -18,4 +18,4 @@
 ## 4. Deploy
 
 - [x] 4.1 Give every replica `SHARD_NAME` in `iac/app.yaml`, and make a node with a role stop at start-up without it; verify `cfn-lint` passes and a test for the missing name
-- [ ] 4.2 After deploy, open CloudWatch Metrics, namespace `Capstone`; verify `Heartbeat` of every node and `Latency` p99 of the coordinator after a few requests
+- [x] 4.2 After deploy, open CloudWatch Metrics, namespace `Capstone`; verify `Heartbeat` of every node and `Latency` p99 of the coordinator after a few requests

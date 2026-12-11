@@ -88,3 +88,11 @@ shard is registered.
 #### Scenario: Empty ring
 - **WHEN** a client creates a record before any shard has registered
 - **THEN** the call fails with HTTP 503
+
+### Requirement: A shard retries registration
+A shard SHALL accept requests before it registers, and SHALL repeat the
+registration until it succeeds.
+
+#### Scenario: Coordinator not ready
+- **WHEN** a shard starts while the coordinator cannot be reached
+- **THEN** the shard keeps running and is registered after the coordinator becomes reachable

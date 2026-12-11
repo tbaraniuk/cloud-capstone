@@ -11,8 +11,8 @@
 ## 3. AWS run
 
 - [x] 3.1 Add the benchmark stack and image; verify one task runs and its log stream shows the Locust summary
-- [ ] 3.2 After `add-app-stack` is implemented, with the coordinator that has the shared client of 20 connections, run the load step and the 8 runs from a task in the client security group; read the results from CloudWatch Logs, delete the stack, and verify 8 results are saved in the repository with the task sizes
+- [x] 3.2 After `add-app-stack` is implemented, with the coordinator that has the shared client of 20 connections, run the load step and the 8 runs from a task in the client security group; read the results from CloudWatch Logs, delete the stack, and verify 8 results are saved in the repository with the task sizes
 
 ## 4. Documentation
 
-- [ ] 4.1 Add the benchmark steps to `README.md`; verify by following them
+- [x] 4.1 Add the benchmark steps to `README.md`; verify by following them
