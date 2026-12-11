@@ -25,8 +25,8 @@
 ## 4. Verification
 
 - [x] 4.1 Verify one coordinator task and two shard tasks run, and both shards are registered
-- [ ] 4.2 Start the client task, open a shell with ECS Exec, register a table, and create and read records; verify both shards hold records
-- [ ] 4.3 From the client task, connect to the service port of a shard; verify the connection is not established
+- [x] 4.2 Start the client task, open a shell with ECS Exec, register a table, and create and read records; verify both shards hold records
+- [x] 4.3 From the client task, connect to the service port of a shard; verify the connection is not established
 - [ ] 4.4 Stop the coordinator task; verify ECS starts a new one, the table remains, and the set of shards is unchanged
 - [ ] 4.5 Stop a shard task; verify the new task registers under the same name
 - [ ] 4.6 Deploy again with a new tag; verify the old task stops before the new one starts for every service
@@ -37,4 +37,4 @@
 
 - [x] 5.1 Write the ADR that replaces ADR-0007 (Fargate, EFS, Cloud Map, ECS Exec); verify the options and the decision match `design.md`
 - [ ] 5.2 Update `README.md` with the deploy, update, verify, and delete steps; verify by following them
-- [ ] 5.3 Revise the `app-stack` delta and the infrastructure design of `add-replication` for tasks and EFS access points; verify it no longer mentions instances or the root disk
+- [x] 5.3 Revise the `app-stack` delta and the infrastructure design of `add-replication` for tasks and EFS access points; verify it no longer mentions instances or the root disk
