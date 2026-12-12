@@ -2,6 +2,19 @@
 
 - **Milestone:** M2 — Sharding the load
 
+## Glossary
+
+- **Hash function:** turns a key into a number. The same key always gives the
+  same number.
+- **Hash ring:** the range of hash numbers drawn as a circle. A key belongs to
+  the first shard point clockwise from it.
+- **Virtual node (vnode):** one of many points on the ring that belong to one
+  shard.
+- **Murmur3:** a fast, non-cryptographic hash function.
+- **SHA-256, MD5:** cryptographic hash functions. They resist deliberate
+  collisions (MD5 no longer does), and they are slower.
+- **XOR:** a bit operation that gives 1 when two bits differ.
+
 ## Context
 
 The coordinator hashes the key of a request and selects a shard. The

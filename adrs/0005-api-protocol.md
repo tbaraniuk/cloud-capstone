@@ -2,6 +2,21 @@
 
 - **Milestone:** M2 — Sharding the load
 
+## Glossary
+
+- **CRUD:** create, read, update, delete: the four basic operations on
+  records.
+- **OpenAPI:** a file format that describes an HTTP API. Tools make
+  documentation and client code from it.
+- **protobuf (Protocol Buffers):** a binary message format. Messages and
+  services are defined in a `.proto` file, and code is generated from it.
+- **gRPC:** a framework that calls a remote function with protobuf messages
+  over HTTP/2.
+- **GraphQL:** an API with one endpoint where the client writes a query that
+  names the exact fields it wants.
+- **JSON-RPC:** a protocol that sends a function name and parameters as JSON.
+- **FastAPI:** the Python web framework that serves our HTTP API.
+
 ## Context
 
 The coordinator needs an API for registering a table definition, for CRUD

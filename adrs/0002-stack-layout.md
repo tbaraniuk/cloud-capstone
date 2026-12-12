@@ -2,6 +2,20 @@
 
 - **Milestone:** M1 — Infrastructure setup
 
+## Glossary
+
+- **Nested stack:** a stack that is created as a resource of another (root)
+  stack and is changed only through it.
+- **Outputs:** values that a template publishes after it is deployed, for
+  example the ID of the VPC.
+- **Export / `Fn::ImportValue`:** a way to share an output between separate
+  stacks by a global name. While one stack imports it, the export cannot be
+  changed.
+- **`!Ref`, `!GetAtt`:** CloudFormation functions. `!Ref` gives the ID of a
+  resource or the value of a parameter. `!GetAtt` gives one attribute of a
+  resource or one output of a child stack.
+- **Route table:** the rules that say where the traffic of a subnet goes.
+
 ## Context
 
 ADR-0001 chose CloudFormation. A CloudFormation stack is the unit of

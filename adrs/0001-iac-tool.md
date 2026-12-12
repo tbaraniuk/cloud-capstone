@@ -3,6 +3,23 @@
 - **Milestone:** M1 — Infrastructure setup
 
 
+## Glossary
+
+- **Stack:** the set of AWS resources that CloudFormation creates, updates,
+  and deletes together from one template.
+- **Change set:** a preview of what an update would create, change, or
+  delete, shown before it is applied.
+- **Drift:** a resource that someone changed by hand, so it no longer matches
+  the code.
+- **State file:** the record of which real resources belong to the code.
+  Terraform keeps it in a file that you own. CloudFormation keeps it inside
+  AWS.
+- **HCL (HashiCorp Configuration Language):** the language of Terraform and
+  OpenTofu files.
+- **BSL (Business Source License), MPL (Mozilla Public License):** two
+  licences. BSL is source-available with limits on competing products. MPL is
+  open source.
+
 ## Context
 
 All infrastructure must be described in code, torn down, and recreated
