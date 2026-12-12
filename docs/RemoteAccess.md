@@ -81,7 +81,7 @@ gateway не маршрутизує і відповідає 404. Для stateles
    і дайджест через `aws ecr describe-images`.
 2. Бакет `capstone-cfn-templates-<account-id>` і
    `aws cloudformation package --template-file iac/root.yaml ...`.
-3. `aws cloudformation deploy --stack-name capstone --capabilities CAPABILITY_IAM`
+3. `aws cloudformation deploy --stack-name capstone --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND`
    з параметрами `ImageRepository` (адреса ECR), `ImageDigest` і `ImageTag`.
 
 Результат: `CREATE_COMPLETE`, 8 ECS-сервісів (координатор, 6 реплік шардів,
