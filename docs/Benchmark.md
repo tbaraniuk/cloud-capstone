@@ -94,6 +94,26 @@ request, no pool of 20 connections.
 | B | 50 | 12000 | 66.7 | 730 | 830 | 890 | 0 |
 | B | 100 | 12119 | 67.4 | 1500 | 1600 | 1700 | 0 |
 
+## Results: `fargate-replicated`
+
+Trial run in AWS, region eu-north-1, 2026-12-10 23:37-00:02 UTC. The
+coordinator and 6 shard tasks of 0.5 vCPU and 1 GiB each (2 shards of 3
+replicas, N = 3, W = 2, R = 2) as in `local-replicated`, with the shared HTTP client of 20 connections.
+Image of commit `584e1f0`. Locust ran as a one-off Fargate task of 1 vCPU and
+2 GiB, in one task right after the load step. The raw output is
+`benchmark/results/fargate-replicated/locust.log`.
+
+| Workload | Users | Requests | Requests/s | p50, ms | p95, ms | p99, ms | Failures |
+|---|---|---|---|---|---|---|---|
+| A | 1 | 9209 | 51.46 | 19 | 55 | 77 | 0 |
+| A | 10 | 26358 | 146.60 | 60 | 160 | 200 | 0 |
+| A | 50 | 22724 | 126.41 | 400 | 500 | 560 | 0 |
+| A | 100 | 16748 | 93.15 | 1100 | 1200 | 1200 | 0 |
+| B | 1 | 30653 | 170.52 | 4 | 28 | 36 | 0 |
+| B | 10 | 29129 | 162.01 | 72 | 99 | 120 | 0 |
+| B | 50 | 16893 | 93.99 | 520 | 590 | 600 | 0 |
+| B | 100 | 11912 | 66.25 | 1500 | 1600 | 1600 | 0 |
+
 ## Notes
 
 - The `fargate` steps ran one after another in one Locust task, right

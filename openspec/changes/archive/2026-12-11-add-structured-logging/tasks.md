@@ -17,4 +17,4 @@
 ## 4. Verify
 
 - [x] 4.1 Run a coordinator and a shard locally with `--log-config` and call them; verify that every line on stdout and stderr, start-up lines included, parses with `json.loads`, and that the `event=request` lines of both services have the same `trace_id`
-- [ ] 4.2 After deploy, run a Logs Insights query `filter trace_id = "<id>" | sort timestamp` on `/capstone/app`; verify it returns the lines of one request from the coordinator and the shards, without a regular expression
+- [x] 4.2 After deploy, run a Logs Insights query `filter trace_id = "<id>" | sort timestamp` on `/capstone/app`; verify it returns the lines of one request from the coordinator and the shards, without a regular expression

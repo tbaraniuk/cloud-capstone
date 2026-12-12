@@ -10,5 +10,5 @@
 
 ## 3. Verify
 
-- [ ] 3.1 Connect an MCP client (Claude or Q CLI) to the running server; verify create, read, exists, and delete work and an error is shown to the agent
+- [x] 3.1 Connect an MCP client (Claude or Q CLI) to the running server; verify create, read, exists, and delete work and an error is shown to the agent
 - [x] 3.2 Update `README.md`: how to start the server and connect a client; verify by following it
