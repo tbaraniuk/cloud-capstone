@@ -1,9 +1,18 @@
-# Coordinator and two shards of three replicas on ECS Fargate, with EFS and Cloud Map
+# Coordinator and the shards (ShardIds) of three replicas on ECS Fargate, with EFS and Cloud Map
+
+Transform: AWS::LanguageExtensions
 
 Parameters:
+  ShardIds:
+    # all shards up to the maximum; the ones above the minimum start with no tasks
+    Type: CommaDelimitedList
+    Default: "1,2,3"
   VpcId:
     Type: AWS::EC2::VPC::Id
   PrivateSubnetId:
+    Type: AWS::EC2::Subnet::Id
+  PrivateSubnetBId:
+    # second Availability Zone: the follower b of every shard runs here, a and c in PrivateSubnetId
     Type: AWS::EC2::Subnet::Id
   ImageRepository:
     Type: String
@@ -27,6 +36,13 @@ Parameters:
     Type: String
     Default: "1024"
 
+Mappings:
+  # tasks per replica service at creation: 1 up to the minimum of 2 shards, 0 above it
+  ShardDesiredCount:
+    "1": {Count: 1}
+    "2": {Count: 1}
+    "3": {Count: 0}
+
 Resources:
   # --- security groups ---
   # Ingress rules are separate resources: the groups refer to each other.
@@ -44,6 +60,22 @@ Resources:
       VpcId: !Ref VpcId
       SecurityGroupIngress:
         - {SourceSecurityGroupId: !Ref ClientSecurityGroup, IpProtocol: tcp, FromPort: 8080, ToPort: 8080}
+
+  # The gateway's VPC link may reach it on port 8000 (rule in root.yaml).
+  McpSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: MCP server
+      VpcId: !Ref VpcId
+
+  CoordinatorFromMcp:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref CoordinatorSecurityGroup
+      SourceSecurityGroupId: !Ref McpSecurityGroup
+      IpProtocol: tcp
+      FromPort: 8080
+      ToPort: 8080
 
   ShardSecurityGroup:
     Type: AWS::EC2::SecurityGroup
@@ -128,7 +160,8 @@ Resources:
       NamespaceId: !GetAtt Namespace.Id
       DnsConfig:
         RoutingPolicy: MULTIVALUE
-        DnsRecords: [{Type: A, TTL: 10}]
+        # A for the shards and the benchmark, SRV for the gateway, which needs the port
+        DnsRecords: [{Type: A, TTL: 10}, {Type: SRV, TTL: 10}]
       HealthCheckCustomConfig: {FailureThreshold: 1}
 
   # --- cluster, logs, roles ---
@@ -231,148 +264,142 @@ Resources:
           AssignPublicIp: DISABLED
           Subnets: [!Ref PrivateSubnetId]
           SecurityGroups: [!Ref CoordinatorSecurityGroup]
-      ServiceRegistries: [{RegistryArn: !GetAtt CoordinatorDiscovery.Arn}]
+      ServiceRegistries: [{RegistryArn: !GetAtt CoordinatorDiscovery.Arn, ContainerName: coordinator, ContainerPort: 8080}]
+
+  # --- MCP server over HTTP (add-remote-access) ---
+  # No session is kept (stateless_http), so two tasks serve the calls of one client.
+  # The gateway needs the port, so only an SRV record.
+
+  McpDiscovery:
+    Type: AWS::ServiceDiscovery::Service
+    Properties:
+      Name: mcp
+      NamespaceId: !GetAtt Namespace.Id
+      DnsConfig:
+        RoutingPolicy: MULTIVALUE
+        DnsRecords: [{Type: SRV, TTL: 10}]
+      HealthCheckCustomConfig: {FailureThreshold: 1}
+
+  McpTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: capstone-mcp
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
+      Cpu: "256"
+      Memory: "512"
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: mcp
+          Image: !Sub ${ImageRepository}@${ImageDigest}
+          Command: [python, -m, capstone.mcp_server]
+          PortMappings: [{ContainerPort: 8000}]
+          Environment:
+            - {Name: MCP_TRANSPORT, Value: http}
+            - {Name: COORDINATOR_URL, Value: !Sub "http://coordinator.${NamespaceName}:8080"}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: mcp
+
+  McpService:
+    Type: AWS::ECS::Service
+    Properties:
+      Cluster: !Ref Cluster
+      LaunchType: FARGATE
+      DesiredCount: 2
+      TaskDefinition: !Ref McpTaskDefinition
+      EnableExecuteCommand: true
+      DeploymentConfiguration: {DeploymentCircuitBreaker: {Enable: true, Rollback: true}}
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: [!Ref PrivateSubnetId]
+          SecurityGroups: [!Ref McpSecurityGroup]
+      ServiceRegistries: [{RegistryArn: !GetAtt McpDiscovery.Arn, ContainerName: mcp, ContainerPort: 8000}]
 
   # --- replicas ---
-  # Each shard has a leader (a) and two followers (b, c), one task each.
+  # Each shard has a leader (a) and two followers (b, c), one task each. The leader a and the
+  # follower c are in Availability Zone 1, the follower b in zone 2. The shards come
+  # from ShardIds: every id makes the three replica stacks. Shards above the minimum
+  # (ShardDesiredCount) have no tasks until the scaling endpoint starts them.
 
-  Shard1A:
-    Type: AWS::CloudFormation::Stack
-    Properties:
-      TemplateURL: replica.yaml
-      Parameters:
-        ShardName: shard-1
-        ReplicaName: shard-1-a
-        LeaderName: shard-1-a
-        NamespaceId: !GetAtt Namespace.Id
-        NamespaceName: !Ref NamespaceName
-        CoordinatorUrl: !Sub "http://coordinator.${NamespaceName}:8080"
-        Cluster: !Ref Cluster
-        SubnetId: !Ref PrivateSubnetId
-        SecurityGroupId: !Ref ShardSecurityGroup
-        ExecutionRoleArn: !GetAtt ExecutionRole.Arn
-        TaskRoleArn: !GetAtt TaskRole.Arn
-        LogGroup: !Ref LogGroup
-        ImageRepository: !Ref ImageRepository
-        ImageDigest: !Ref ImageDigest
-        ImageTag: !Ref ImageTag
-        Cpu: !Ref Cpu
-        Memory: !Ref Memory
-
-  Shard1B:
-    Type: AWS::CloudFormation::Stack
-    Properties:
-      TemplateURL: replica.yaml
-      Parameters:
-        ShardName: shard-1
-        ReplicaName: shard-1-b
-        LeaderName: shard-1-a
-        NamespaceId: !GetAtt Namespace.Id
-        NamespaceName: !Ref NamespaceName
-        CoordinatorUrl: !Sub "http://coordinator.${NamespaceName}:8080"
-        Cluster: !Ref Cluster
-        SubnetId: !Ref PrivateSubnetId
-        SecurityGroupId: !Ref ShardSecurityGroup
-        ExecutionRoleArn: !GetAtt ExecutionRole.Arn
-        TaskRoleArn: !GetAtt TaskRole.Arn
-        LogGroup: !Ref LogGroup
-        ImageRepository: !Ref ImageRepository
-        ImageDigest: !Ref ImageDigest
-        ImageTag: !Ref ImageTag
-        Cpu: !Ref Cpu
-        Memory: !Ref Memory
-
-  Shard1C:
-    Type: AWS::CloudFormation::Stack
-    Properties:
-      TemplateURL: replica.yaml
-      Parameters:
-        ShardName: shard-1
-        ReplicaName: shard-1-c
-        LeaderName: shard-1-a
-        NamespaceId: !GetAtt Namespace.Id
-        NamespaceName: !Ref NamespaceName
-        CoordinatorUrl: !Sub "http://coordinator.${NamespaceName}:8080"
-        Cluster: !Ref Cluster
-        SubnetId: !Ref PrivateSubnetId
-        SecurityGroupId: !Ref ShardSecurityGroup
-        ExecutionRoleArn: !GetAtt ExecutionRole.Arn
-        TaskRoleArn: !GetAtt TaskRole.Arn
-        LogGroup: !Ref LogGroup
-        ImageRepository: !Ref ImageRepository
-        ImageDigest: !Ref ImageDigest
-        ImageTag: !Ref ImageTag
-        Cpu: !Ref Cpu
-        Memory: !Ref Memory
-
-  Shard2A:
-    Type: AWS::CloudFormation::Stack
-    Properties:
-      TemplateURL: replica.yaml
-      Parameters:
-        ShardName: shard-2
-        ReplicaName: shard-2-a
-        LeaderName: shard-2-a
-        NamespaceId: !GetAtt Namespace.Id
-        NamespaceName: !Ref NamespaceName
-        CoordinatorUrl: !Sub "http://coordinator.${NamespaceName}:8080"
-        Cluster: !Ref Cluster
-        SubnetId: !Ref PrivateSubnetId
-        SecurityGroupId: !Ref ShardSecurityGroup
-        ExecutionRoleArn: !GetAtt ExecutionRole.Arn
-        TaskRoleArn: !GetAtt TaskRole.Arn
-        LogGroup: !Ref LogGroup
-        ImageRepository: !Ref ImageRepository
-        ImageDigest: !Ref ImageDigest
-        ImageTag: !Ref ImageTag
-        Cpu: !Ref Cpu
-        Memory: !Ref Memory
-
-  Shard2B:
-    Type: AWS::CloudFormation::Stack
-    Properties:
-      TemplateURL: replica.yaml
-      Parameters:
-        ShardName: shard-2
-        ReplicaName: shard-2-b
-        LeaderName: shard-2-a
-        NamespaceId: !GetAtt Namespace.Id
-        NamespaceName: !Ref NamespaceName
-        CoordinatorUrl: !Sub "http://coordinator.${NamespaceName}:8080"
-        Cluster: !Ref Cluster
-        SubnetId: !Ref PrivateSubnetId
-        SecurityGroupId: !Ref ShardSecurityGroup
-        ExecutionRoleArn: !GetAtt ExecutionRole.Arn
-        TaskRoleArn: !GetAtt TaskRole.Arn
-        LogGroup: !Ref LogGroup
-        ImageRepository: !Ref ImageRepository
-        ImageDigest: !Ref ImageDigest
-        ImageTag: !Ref ImageTag
-        Cpu: !Ref Cpu
-        Memory: !Ref Memory
-
-  Shard2C:
-    Type: AWS::CloudFormation::Stack
-    Properties:
-      TemplateURL: replica.yaml
-      Parameters:
-        ShardName: shard-2
-        ReplicaName: shard-2-c
-        LeaderName: shard-2-a
-        NamespaceId: !GetAtt Namespace.Id
-        NamespaceName: !Ref NamespaceName
-        CoordinatorUrl: !Sub "http://coordinator.${NamespaceName}:8080"
-        Cluster: !Ref Cluster
-        SubnetId: !Ref PrivateSubnetId
-        SecurityGroupId: !Ref ShardSecurityGroup
-        ExecutionRoleArn: !GetAtt ExecutionRole.Arn
-        TaskRoleArn: !GetAtt TaskRole.Arn
-        LogGroup: !Ref LogGroup
-        ImageRepository: !Ref ImageRepository
-        ImageDigest: !Ref ImageDigest
-        ImageTag: !Ref ImageTag
-        Cpu: !Ref Cpu
-        Memory: !Ref Memory
+  Fn::ForEach::Shards:
+    - Id
+    - !Ref ShardIds
+    - Shard${Id}A:
+        Type: AWS::CloudFormation::Stack
+        Properties:
+          TemplateURL: replica.yaml
+          Parameters:
+            ShardName: !Sub shard-${Id}
+            ReplicaName: !Sub shard-${Id}-a
+            LeaderName: !Sub shard-${Id}-a
+            DesiredCount: !FindInMap [ShardDesiredCount, !Ref Id, Count]
+            NamespaceId: !GetAtt Namespace.Id
+            NamespaceName: !Ref NamespaceName
+            CoordinatorUrl: !Sub "http://coordinator.${NamespaceName}:8080"
+            Cluster: !Ref Cluster
+            SubnetId: !Ref PrivateSubnetId
+            SecurityGroupId: !Ref ShardSecurityGroup
+            ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+            TaskRoleArn: !GetAtt TaskRole.Arn
+            LogGroup: !Ref LogGroup
+            ImageRepository: !Ref ImageRepository
+            ImageDigest: !Ref ImageDigest
+            ImageTag: !Ref ImageTag
+            Cpu: !Ref Cpu
+            Memory: !Ref Memory
+      Shard${Id}B:
+        Type: AWS::CloudFormation::Stack
+        Properties:
+          TemplateURL: replica.yaml
+          Parameters:
+            ShardName: !Sub shard-${Id}
+            ReplicaName: !Sub shard-${Id}-b
+            LeaderName: !Sub shard-${Id}-a
+            DesiredCount: !FindInMap [ShardDesiredCount, !Ref Id, Count]
+            NamespaceId: !GetAtt Namespace.Id
+            NamespaceName: !Ref NamespaceName
+            CoordinatorUrl: !Sub "http://coordinator.${NamespaceName}:8080"
+            Cluster: !Ref Cluster
+            SubnetId: !Ref PrivateSubnetBId
+            SecurityGroupId: !Ref ShardSecurityGroup
+            ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+            TaskRoleArn: !GetAtt TaskRole.Arn
+            LogGroup: !Ref LogGroup
+            ImageRepository: !Ref ImageRepository
+            ImageDigest: !Ref ImageDigest
+            ImageTag: !Ref ImageTag
+            Cpu: !Ref Cpu
+            Memory: !Ref Memory
+      Shard${Id}C:
+        Type: AWS::CloudFormation::Stack
+        Properties:
+          TemplateURL: replica.yaml
+          Parameters:
+            ShardName: !Sub shard-${Id}
+            ReplicaName: !Sub shard-${Id}-c
+            LeaderName: !Sub shard-${Id}-a
+            DesiredCount: !FindInMap [ShardDesiredCount, !Ref Id, Count]
+            NamespaceId: !GetAtt Namespace.Id
+            NamespaceName: !Ref NamespaceName
+            CoordinatorUrl: !Sub "http://coordinator.${NamespaceName}:8080"
+            Cluster: !Ref Cluster
+            SubnetId: !Ref PrivateSubnetId
+            SecurityGroupId: !Ref ShardSecurityGroup
+            ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+            TaskRoleArn: !GetAtt TaskRole.Arn
+            LogGroup: !Ref LogGroup
+            ImageRepository: !Ref ImageRepository
+            ImageDigest: !Ref ImageDigest
+            ImageTag: !Ref ImageTag
+            Cpu: !Ref Cpu
+            Memory: !Ref Memory
 
   # --- client ---
   # Not a service: start it with `aws ecs run-task --enable-execute-command`,
@@ -410,3 +437,11 @@ Outputs:
     Value: !Ref ClientSecurityGroup
   CoordinatorUrl:
     Value: !Sub "http://coordinator.${NamespaceName}:8080"
+  CoordinatorServiceArn:
+    Value: !GetAtt CoordinatorDiscovery.Arn
+  CoordinatorSecurityGroupId:
+    Value: !Ref CoordinatorSecurityGroup
+  McpServiceArn:
+    Value: !GetAtt McpDiscovery.Arn
+  McpSecurityGroupId:
+    Value: !Ref McpSecurityGroup

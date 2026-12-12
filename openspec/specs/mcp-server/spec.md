@@ -2,21 +2,24 @@
 
 ## Purpose
 
-Lets an AI agent use the store through MCP with four tools, and fixes what the
+Lets an AI agent use the store through MCP with six tools, and fixes what the
 agent can not do.
 
 ## Requirements
 
-### Requirement: Four tools
-The MCP server SHALL speak MCP over stdio and expose exactly four tools:
-`exists`, `create`, `read`, and `delete`. Each tool SHALL have a description
-and a JSON Schema for its input. `exists`, `read`, and `delete` take a table
-name and a key. `create` takes a table name and a record. The key and the
-record have the same shape as in the coordinator API.
+### Requirement: Six tools
+The MCP server SHALL speak MCP over stdio and expose exactly six tools:
+`exists`, `create`, `read`, `delete`, `create_table`, and `list_tables`. Each
+tool SHALL have a description and a JSON Schema for its input. `exists`,
+`read`, and `delete` take a table name and a key. `create` takes a table name
+and a record. `create_table` takes a table name, a partition key, and an
+optional sort key. `list_tables` takes nothing and returns the tables with
+their keys. The key and the record have the same shape as in the coordinator
+API.
 
 #### Scenario: Tool list
 - **WHEN** the client asks for the list of tools
-- **THEN** it gets `exists`, `create`, `read`, and `delete`, each with a description and an input schema, and no other tool
+- **THEN** it gets `exists`, `create`, `read`, `delete`, `create_table`, and `list_tables`, each with a description and an input schema, and no other tool
 
 #### Scenario: Invalid arguments
 - **WHEN** the client calls a tool without a required argument
@@ -57,16 +60,15 @@ failed. The MCP server SHALL NOT stop.
 - **THEN** the result is an error that says the coordinator is unreachable, and the next call is served normally
 
 ### Requirement: Cluster operations are not exposed
-The MCP server SHALL NOT expose creating a table, registering a shard, or
-joining a shard.
+The MCP server SHALL NOT expose registering a shard or joining a shard.
 
 #### Scenario: No cluster tools
 - **WHEN** the client asks for the list of tools
-- **THEN** there is no tool for `create-table`, `register-shard`, or `join-shard`
+- **THEN** there is no tool for `register-shard` or `join-shard`
 
 ### Requirement: No authorization of its own
 The MCP server SHALL NOT check who calls it. Anyone who starts the process
-can use all four tools, including `delete`, on all tables. The values of the
+can use all six tools, including `delete`, on all tables. The values of the
 records are passed to the agent as they are.
 
 #### Scenario: Delete is allowed

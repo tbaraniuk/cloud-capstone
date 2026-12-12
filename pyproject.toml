@@ -16,6 +16,7 @@ benchmark = [
 ]
 dev = [
     "cfn-lint>=1.60.0",
+    "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "ruff>=0.17.7",
     {include-group = "benchmark"},

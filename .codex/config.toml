@@ -1,0 +1,13 @@
+[mcp_servers.capstone-store]
+command = "uv"
+args = [
+    "run",
+    "--directory",
+    "/home/taras/Documents/Workspace/KSE/cloud/capstone",
+    "python",
+    "-m",
+    "capstone.mcp_server",
+]
+
+[mcp_servers.capstone-store.env]
+COORDINATOR_URL = "http://127.0.0.1:8000"

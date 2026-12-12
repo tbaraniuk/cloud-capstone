@@ -7,11 +7,28 @@ What have been done:
 - Created role for reading only EC2 resources using managed policy;
 - Using stack nested layer created the VPC with private and public subnets;
 
+## 3rd Milestone: what changed since M2
+
+- Each shard is a replica set: a leader and two followers (N = 3, W = 2,
+  R = 2; ADR-0008). The leader keeps writes in a log file on its disk
+  (ADR-0009) and the followers copy it. Nobody becomes leader when the
+  leader stops.
+- A write is confirmed when two of the three replicas have it on disk.
+- The coordinator reads from two replicas, spread over all three. When they
+  differ, the leader confirms the newer record first (read repair).
+- On AWS there are six replica services (one task each) instead of two shard
+  services.
+- Benchmark results compared with M2: `docs/Benchmark.md`
+  (`local-replicated`, `fargate-replicated`).
+
 ## Deploy
 
 The stack runs in eu-north-1 on ECS Fargate: one coordinator, two shards (and
 their replicas), one EFS file system for the coordinator, Cloud Map names
-like `coordinator.capstone.local`. The deploy runs only from GitHub.
+like `coordinator.capstone.local`. A third shard is defined with no tasks
+(ADR-0014). Users reach the stack through an API Gateway with a Cognito
+login, and an MCP server runs as a service of two tasks (ADR-0016). The
+deploy runs only from GitHub.
 
 1. Push to `main`. CI builds the image and pushes it to ghcr.io under the
    tag of the commit.
@@ -44,21 +61,18 @@ Every service of the cluster (`ClusterName`) must show `runningCount` =
 aws ecs describe-services --cluster <ClusterName> --services $(aws ecs list-services --cluster <ClusterName> --query 'serviceArns' --output text) --query 'services[].[serviceName,runningCount,desiredCount]'
 ```
 
-To call the API, start the client task and open a shell in it with ECS Exec.
-`ClientTaskDefinitionArn`, `PrivateSubnetId`, and `ClientSecurityGroupId` are
-outputs of the stack too:
+To call the API, get the `ApiUrl` output and a token (see "Login (Cognito)"),
+then use the `curl` calls from "Call the API" with `$API` instead of
+`localhost:9000` and the header `Authorization: Bearer $TOKEN`:
 
 ```bash
-aws ecs run-task --cluster <ClusterName> --task-definition <ClientTaskDefinitionArn> --launch-type FARGATE --enable-execute-command --network-configuration "awsvpcConfiguration={subnets=[<PrivateSubnetId>],securityGroups=[<ClientSecurityGroupId>]}"
+API=$(aws cloudformation describe-stacks --stack-name capstone --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)
+curl -X POST "$API/list-tables" -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{}'
 ```
 
-```bash
-aws ecs execute-command --cluster <ClusterName> --task <task-id> --container client --interactive --command "/bin/sh"
-```
-
-Inside, use the `curl` calls from "Call the API" with
-`http://coordinator.capstone.local:8080` instead of `localhost:9000`. Stop the
-client task when done (`aws ecs stop-task`).
+The gateway routes only `/create`, `/read`, `/exists`, `/delete`,
+`/create-table`, `/list-tables`, and `/mcp`; the other paths answer 404. Details
+and checks: `docs/RemoteAccess.md`.
 
 ### Delete
 
@@ -119,6 +133,30 @@ A write needs two of three replicas (W = 2). On AWS the deploy above starts
 all six replicas; a replaced replica task starts with an empty disk and
 catches up from the leader.
 
+### Verify replication
+
+Register a table and create a record (see "Call the API"). Then stop
+replicas one by one and call `/read` and `/create` after each step. On a
+local run, stop a process with Ctrl+C and start it again with its command
+above. On AWS, set `desiredCount` of the replica service to 0 and back to 1
+(find the service with `aws ecs list-services --cluster <ClusterName>`; its
+name contains the replica name, for example `shard-1-b`):
+
+```bash
+aws ecs update-service --cluster <ClusterName> --service <service> --desired-count 0
+```
+
+| Step | Read | Write |
+|---|---|---|
+| One follower stopped | succeeds | succeeds |
+| Both followers stopped | fails with HTTP 503 | fails with HTTP 503 |
+| Leader stopped | succeeds if both followers hold the same record, else 503 | fails with HTTP 503 |
+
+The reads and writes of the other shard are not affected. After you start
+the replicas again, a record confirmed before the stop is still returned. The
+leader removes a stopped follower from its list after `FOLLOWER_TIMEOUT`
+(15 s), and the follower rejoins after it has caught up.
+
 ### Call the API
 
 Register a table (`sort_key` is optional):
@@ -149,13 +187,13 @@ curl -X POST localhost:9000/delete -H 'content-type: application/json' -d '{"tab
 
 ## MCP server
 
-An AI agent uses the store through four tools: `exists`, `create`, `read`,
-`delete` (ADR-0010). The server speaks MCP over stdio and calls the
-coordinator. Start the coordinator and the shards first (see "Run locally"),
-and register a table: the agent can not create tables.
+An AI agent uses the store through six tools: `exists`, `create`, `read`,
+`delete`, `create_table`, `list_tables` (ADR-0010). The server speaks MCP over stdio and calls the
+coordinator. Start the coordinator and the shards first (see "Run locally").
+The agent can create tables and list them itself.
 
 `COORDINATOR_URL` is the address of the coordinator (default
-`http://127.0.0.1:8000`). To connect Claude Code:
+`http://127.0.0.1:8000`). To connect Claude Code to a local run:
 
 ```bash
 claude mcp add --scope local capstone-store -e COORDINATOR_URL=http://127.0.0.1:9000 -- uv run --directory "$PWD" python -m capstone.mcp_server
@@ -165,8 +203,41 @@ Restart the Claude Code session, check that `capstone-store` is connected in
 `/mcp`, and ask the agent to create and read a record in your table. A missing
 record or table is shown to the agent as an error.
 
-There is no authorization: whoever starts the process can use all four tools,
+There is no authorization: whoever starts the process can use all six tools,
 including `delete`, and the stored values are trusted (ADR-0010).
+
+### MCP on AWS
+
+On AWS the MCP server is a service behind the gateway at `$API/mcp` (MCP over
+HTTP, ADR-0016). Get a token (see "Login (Cognito)"); it is valid for one hour,
+so repeat this when it expires:
+
+```bash
+claude mcp add --transport http capstone-remote "$API/mcp" --header "Authorization: Bearer $TOKEN"
+```
+
+Every user with a valid token has all six tools on all tables.
+
+## Login (Cognito)
+
+`iac/auth.yaml` is a nested stack of `capstone`; `UserPoolId` and `ClientId` are
+outputs of the root stack. Only an administrator creates users.
+
+```bash
+aws cloudformation describe-stacks --stack-name capstone --query 'Stacks[0].Outputs'
+aws cognito-idp admin-create-user --user-pool-id <UserPoolId> --username <email> --message-action SUPPRESS
+aws cognito-idp admin-set-user-password --user-pool-id <UserPoolId> --username <email> --password '<password>' --permanent
+```
+
+Get a token (valid for one hour); the gateway takes the `IdToken`:
+
+```bash
+aws cognito-idp initiate-auth --auth-flow USER_PASSWORD_AUTH --client-id <ClientId> --auth-parameters USERNAME=<email>,PASSWORD='<password>' --query 'AuthenticationResult.IdToken' --output text
+```
+
+Send it as `Authorization: Bearer <token>`. The `LoginUrl` output is the hosted
+login page; it returns a code that is exchanged for tokens at the pool's
+`/oauth2/token` endpoint.
 
 ## Benchmark
 

@@ -1,0 +1,7 @@
+version: "3"
+
+tasks:
+  lint:
+    desc: Lint the CloudFormation templates
+    cmds:
+      - uv run cfn-lint iac/*.yaml

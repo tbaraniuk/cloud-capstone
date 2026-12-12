@@ -2,6 +2,24 @@
 
 - **Milestone:** M3 — Adding durability with replication
 
+## Glossary
+
+- **Leader / follower:** the leader of a shard takes the writes. The
+  followers copy its log.
+- **Offset:** the number of a log entry. A replica with a greater offset has
+  all the entries of a replica with a smaller one.
+- **Long polling:** a request that the server holds open until it has
+  something to answer, so a follower gets a new entry at once without asking
+  again and again.
+- **Quorum (N, W, R):** N replicas, W of them must have a write, R of them
+  are asked on a read. R + W > N makes a read meet the latest write.
+- **Snapshot:** a copy of the whole data of a shard at one offset. It replaces
+  the log entries before that offset.
+- **CP:** in a network split the system stays consistent and refuses requests
+  instead of answering with stale data.
+- **Raft:** a protocol that elects a leader and replicates a log. We do not
+  use it now.
+
 ## Context
 
 Each shard has one leader and two followers. The leader receives the writes

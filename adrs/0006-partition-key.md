@@ -2,6 +2,17 @@
 
 - **Milestone:** M2 — Sharding the load
 
+## Glossary
+
+- **Partition key:** the value that is hashed to choose the shard.
+- **Sort key:** a second part of the key that orders the records inside one
+  partition key.
+- **Hot partition (hot shard):** a shard that gets far more data or traffic
+  than the others.
+- **Hash tag:** a part of the key, written in braces, that is hashed instead
+  of the whole key, so keys with the same tag land on one shard.
+- **CRC16:** a 16-bit checksum that Redis Cluster uses as its hash function.
+
 ## Context
 
 The coordinator hashes a value to choose a shard (ADR-0004). This value

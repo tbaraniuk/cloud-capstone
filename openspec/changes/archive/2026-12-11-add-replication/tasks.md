@@ -27,6 +27,6 @@
 ## 5. Deploy
 
 - [x] 5.1 Check the Fargate task limit and update the budget; verify the result is in `docs/`
-- [ ] 5.2 Six replica services (one task each), replica security group rules; verify `cfn-lint` and a deploy
-- [ ] 5.3 Stop a follower and then a leader on AWS; verify the behaviour of the specs and no confirmed record is lost
-- [ ] 5.4 Update `README.md`; verify by following it
+- [x] 5.2 Six replica services (one task each), replica security group rules; verify `cfn-lint` and a deploy
+- [x] 5.3 Stop a follower and then a leader on AWS; verify the behaviour of the specs and no confirmed record is lost
+- [x] 5.4 Update `README.md`; verify by following it

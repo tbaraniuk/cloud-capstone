@@ -11,6 +11,8 @@ COORDINATOR_ANSWERS = {
     "/create": httpx.Response(200, json={}),
     "/read": httpx.Response(200, json={"record": {"id": "1", "name": "a"}}),
     "/delete": httpx.Response(200, json={}),
+    "/create-table": httpx.Response(200, json={}),
+    "/list-tables": httpx.Response(200, json={"tables": []}),
 }
 
 
@@ -37,11 +39,18 @@ def requests(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_tool_list_has_only_the_four_tools():
+async def test_tool_list_has_only_the_six_tools():
     async with Client(mcp_server.mcp) as agent:
         tools = (await agent.list_tools()).tools
-    assert {tool.name for tool in tools} == {"exists", "create", "read", "delete"}
-    assert all(tool.description and tool.input_schema["required"] for tool in tools)
+    assert {tool.name for tool in tools} == {
+        "exists",
+        "create",
+        "read",
+        "delete",
+        "create_table",
+        "list_tables",
+    }
+    assert all(tool.description for tool in tools)
 
 
 @pytest.mark.anyio
@@ -52,6 +61,8 @@ async def test_tool_list_has_only_the_four_tools():
         ("create", {"table": "t", "record": {"id": "1"}}, "/create"),
         ("read", {"table": "t", "key": {"id": "1"}}, "/read"),
         ("delete", {"table": "t", "key": {"id": "1"}}, "/delete"),
+        ("create_table", {"name": "t", "partition_key": "id"}, "/create-table"),
+        ("list_tables", {}, "/list-tables"),
     ],
 )
 async def test_each_tool_sends_one_request_and_returns_the_answer(requests, tool, arguments, path):
@@ -99,3 +110,24 @@ async def test_server_survives_a_coordinator_that_is_down(requests, monkeypatch)
         served = await agent.call_tool("exists", {"table": "t", "key": {"id": "1"}})
     assert failed.is_error and "unreachable" in failed.content[0].text
     assert not served.is_error
+
+
+def test_http_transport_answers_a_tool_call_without_a_session(requests):
+    from starlette.testclient import TestClient
+
+    headers = {"Accept": "application/json, text/event-stream"}
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "read", "arguments": {"table": "t", "key": {"id": "1"}}},
+    }
+    app = mcp_server.mcp.streamable_http_app(host="0.0.0.0", **mcp_server.HTTP_OPTIONS)
+    with TestClient(app) as http:
+        listed = http.post(
+            "/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 0, "method": "tools/list"}
+        )
+        called = http.post("/mcp", headers=headers, json=call)
+    assert len(listed.json()["result"]["tools"]) == 6
+    assert called.headers["content-type"].startswith("application/json")
+    assert called.json()["result"]["structuredContent"] == requests.answers["/read"].json()

@@ -50,3 +50,11 @@ def test_failed_write_does_not_register(tmp_path, monkeypatch):
     monkeypatch.setattr(coordinator, "TABLES_FILE", tmp_path / "missing" / "t.json")
     assert create(USERS) == 500
     assert coordinator.tables == {}
+
+
+def test_list_tables_returns_the_definitions():
+    assert client.post("/list-tables").json() == {"tables": []}
+    create(USERS | {"sort_key": "at"})
+    assert client.post("/list-tables").json() == {
+        "tables": [{"name": "users", "partition_key": "user_id", "sort_key": "at"}]
+    }

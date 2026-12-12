@@ -2,6 +2,17 @@
 
 - **Milestone:** M1 — Infrastructure setup
 
+## Glossary
+
+- **Public subnet / private subnet:** a public subnet has a route to the
+  internet through the IGW (Internet Gateway). A private subnet has no such
+  route, so nothing from the internet can reach it.
+- **NAT Gateway (Network Address Translation):** lets machines in a private
+  subnet open connections to the internet. Only the replies come back in.
+- **Route table:** the rules that say where the traffic of a subnet goes.
+- **Availability Zone:** one data centre of a region. Resources in two zones
+  survive the loss of one.
+
 ## Context
 
 The network stack (ADR-0002) holds one VPC with public and private
@@ -66,7 +77,7 @@ Sources:
 | VPC | `10.0.0.0/16` | `10.0.0.0`–`10.0.255.255` | 65,536 in total, split between subnets | All subnets below |
 | public-a | `10.0.0.0/24` | `10.0.0.4`–`10.0.0.254` | 251 | NAT Gateway |
 | private-a | `10.0.10.0/24` | `10.0.10.4`–`10.0.10.254` | 251 | Coordinator, shards, YCSB runner |
-| private-b | `10.0.11.0/24` | `10.0.11.4`–`10.0.11.254` | 251 | Reserved for replicas in a second Availability Zone (M3+) |
+| private-b | `10.0.11.0/24` | `10.0.11.4`–`10.0.11.254` | 251 | Follower replica `b` of every shard, in a second Availability Zone |
 1. `/24` per subnet (251 usable IPs). Private subnets grow in later
    milestones: 3+ replicas per shard in M3, autoscaling and shard
    addition in M5. Because of the limitation above, subnets are sized

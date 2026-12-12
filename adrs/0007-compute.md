@@ -2,6 +2,22 @@
 
 - **Milestone:** M2 — Sharding the load
 
+## Glossary
+
+- **EC2 (Elastic Compute Cloud):** virtual machines that we create and manage.
+- **Fargate:** runs containers on servers that AWS manages.
+- **Task definition / task / service:** see [How ECS and Kubernetes
+  work](#how-ecs-and-kubernetes-work).
+- **Cloud Map:** the AWS service where ECS registers tasks under a stable DNS
+  name.
+- **EFS (Elastic File System):** a network disk that survives the replacement
+  of a task.
+- **IAM role:** the permissions that an AWS service or a task acts with.
+- **Task execution role:** the role that ECS uses to pull the image and write
+  logs.
+- **Kubernetes, EKS:** an orchestrator that runs in any cloud, and the AWS
+  service that runs its control plane.
+
 ## Context
 
 The coordinator and the shards must run in the private subnet. We must
