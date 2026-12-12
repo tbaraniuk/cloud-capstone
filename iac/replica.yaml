@@ -1,9 +1,12 @@
-# One replica of a shard: a Cloud Map name, a task definition, and a service with one task.
-# Child stack of app.yaml, used six times. The log and the snapshot are in /data on the
+# One replica of a shard: a Cloud Map name, a task definition, and a service with one task (or none).
+# Child stack of app.yaml, used three times per shard. The log and the snapshot are in /data on the
 # ephemeral storage of the task: a replaced task starts empty and catches up from the
 # leader (ADR-0008).
 
 Parameters:
+  DesiredCount:
+    Type: Number
+    Description: Tasks of this replica. 0 for a shard that scaling has not started yet.
   ShardName:
     Type: String
     Description: For example shard-1
@@ -97,8 +100,9 @@ Resources:
     Type: AWS::ECS::Service
     Properties:
       Cluster: !Ref Cluster
+      ServiceName: !Ref ReplicaName  # the scaling Lambda functions find the services by this name
       LaunchType: FARGATE
-      DesiredCount: 1
+      DesiredCount: !Ref DesiredCount
       TaskDefinition: !Ref TaskDefinition
       EnableExecuteCommand: true
       DeploymentConfiguration: {MinimumHealthyPercent: 0, MaximumPercent: 100, DeploymentCircuitBreaker: {Enable: true, Rollback: true}}

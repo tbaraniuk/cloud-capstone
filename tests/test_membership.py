@@ -99,6 +99,19 @@ def test_invalid_report_is_400_and_stores_nothing():
     assert coordinator.shards == {}
 
 
+def test_get_shards_lists_only_the_shards_in_the_ring(monkeypatch):
+    monkeypatch.setattr(
+        coordinator,
+        "shards",
+        {
+            "b": coordinator.Shard(leader="l", followers=[], joined=True),
+            "a": coordinator.Shard(leader="l", followers=[], joined=True),
+            "c": coordinator.Shard(leader="l", followers=[]),  # reported, not joined
+        },
+    )
+    assert client.get("/get-shards").json() == {"shards": ["a", "b"]}
+
+
 def test_join_of_an_unreported_shard_is_404():
     assert client.post("/join-shard", json={"name": "a"}).status_code == 404
 

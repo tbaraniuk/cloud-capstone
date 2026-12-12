@@ -30,6 +30,13 @@ Resources:
       CidrBlock: 10.0.10.0/24
       AvailabilityZone: !Select [0, !GetAZs ""]
 
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.11.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+
   NatEip:
     Type: AWS::EC2::EIP
     DependsOn: InternetGatewayAttachment
@@ -79,6 +86,12 @@ Resources:
       SubnetId: !Ref PrivateSubnetA
       RouteTableId: !Ref PrivateRouteTable
 
+  PrivateSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
 Outputs:
   VpcId:
     Value: !Ref Vpc
@@ -86,3 +99,5 @@ Outputs:
     Value: !Ref PublicSubnetA
   PrivateSubnetAId:
     Value: !Ref PrivateSubnetA
+  PrivateSubnetBId:
+    Value: !Ref PrivateSubnetB

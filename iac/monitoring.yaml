@@ -6,6 +6,18 @@
 # each shard, and the two followers of each shard.
 
 Parameters:
+  ClusterName:
+    Type: String
+    Description: ECS cluster of the app stack, for the CPU widget of the dashboard
+  ApiId:
+    Type: String
+    Description: ApiId of the gateway (the first label of the ApiUrl output of gateway.yaml), for the gateway widgets
+  UserPoolId:
+    Type: String
+    Description: UserPoolId output of auth.yaml, for the login widget
+  ClientId:
+    Type: String
+    Description: ClientId output of auth.yaml, for the login widget
   LatencyP99Threshold:
     # the p99 SLO of ADR-0013
     Type: Number
@@ -188,7 +200,38 @@ Resources:
               "title": "Failed write quorums and read repairs", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60,
               "metrics": [
                 [{"expression": "SEARCH('{Capstone,role,shard} MetricName=\"QuorumFailures\"', 'Sum', 60)", "id": "e1"}],
-                [{"expression": "SEARCH('{Capstone,role,shard} MetricName=\"ReadRepairs\"', 'Sum', 60)", "id": "e2"}]]}}
+                [{"expression": "SEARCH('{Capstone,role,shard} MetricName=\"ReadRepairs\"', 'Sum', 60)", "id": "e2"}]]}},
+            {"type": "metric", "x": 0, "y": 18, "width": 8, "height": 6, "properties": {
+              "title": "CPU of the tasks (%, maximum per minute)", "region": "${AWS::Region}", "view": "timeSeries", "period": 60,
+              "metrics": [[{"expression": "SEARCH('{AWS/ECS,ClusterName,ServiceName} MetricName=\"CPUUtilization\" ClusterName=\"${ClusterName}\"', 'Maximum', 60)", "id": "e1"}]]}},
+            {"type": "metric", "x": 8, "y": 18, "width": 8, "height": 6, "properties": {
+              "title": "Requests per minute of each shard", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60,
+              "metrics": [[{"expression": "SEARCH('{Capstone,role,shard} MetricName=\"Requests\" NOT \"coordinator\" NOT \"standalone\"', 'Sum', 60)", "id": "e1"}]]}},
+            {"type": "metric", "x": 16, "y": 18, "width": 8, "height": 6, "properties": {
+              "title": "p99 latency: coordinator and shards (ms)", "region": "${AWS::Region}", "view": "timeSeries", "period": 60,
+              "metrics": [[{"expression": "SEARCH('{Capstone,role,shard} MetricName=\"Latency\" NOT \"standalone\"', 'p99', 60)", "id": "e1"}]]}},
+            {"type": "metric", "x": 0, "y": 24, "width": 8, "height": 6, "properties": {
+              "title": "Gateway requests per minute, by route", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60,
+              "metrics": [[{"expression": "SEARCH('{AWS/ApiGateway,ApiId,Method,Resource,Stage} MetricName=\"Count\" ApiId=\"${ApiId}\"', 'Sum', 60)", "id": "e1"}]]}},
+            {"type": "metric", "x": 8, "y": 24, "width": 8, "height": 6, "properties": {
+              "title": "Gateway errors: 4xx (includes rejected tokens and unknown paths) and 5xx", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60,
+              "metrics": [
+                ["AWS/ApiGateway", "4xx", "ApiId", "${ApiId}", "Stage", "$default", {"label": "4xx"}],
+                ["AWS/ApiGateway", "5xx", "ApiId", "${ApiId}", "Stage", "$default", {"label": "5xx"}]]}},
+            {"type": "metric", "x": 16, "y": 24, "width": 8, "height": 6, "properties": {
+              "title": "Gateway latency (ms)", "region": "${AWS::Region}", "view": "timeSeries", "period": 60,
+              "metrics": [
+                ["AWS/ApiGateway", "Latency", "ApiId", "${ApiId}", "Stage", "$default", {"stat": "p50", "label": "p50"}],
+                ["AWS/ApiGateway", "Latency", "ApiId", "${ApiId}", "Stage", "$default", {"stat": "p99", "label": "p99"}],
+                ["AWS/ApiGateway", "IntegrationLatency", "ApiId", "${ApiId}", "Stage", "$default", {"stat": "p99", "label": "backend p99"}]]}},
+            {"type": "metric", "x": 0, "y": 30, "width": 12, "height": 6, "properties": {
+              "title": "MCP calls per minute (POST /mcp)", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60,
+              "metrics": [["AWS/ApiGateway", "Count", "ApiId", "${ApiId}", "Method", "POST", "Resource", "/mcp", "Stage", "$default"]]}},
+            {"type": "metric", "x": 12, "y": 30, "width": 12, "height": 6, "properties": {
+              "title": "Tokens: successful logins and token refreshes", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 300,
+              "metrics": [
+                ["AWS/Cognito", "SignInSuccesses", "UserPool", "${UserPoolId}", "UserPoolClient", "${ClientId}", {"label": "logins"}],
+                ["AWS/Cognito", "TokenRefreshSuccesses", "UserPool", "${UserPoolId}", "UserPoolClient", "${ClientId}", {"label": "refreshes"}]]}}
           ]
         }
 

@@ -37,6 +37,10 @@ class CreateTableRequest(BaseModel):
     sort_key: str | None = None
 
 
+class TablesResponse(BaseModel):
+    tables: list[CreateTableRequest]
+
+
 class CreateRequest(BaseModel):
     table: str
     record: dict[str, Any]
@@ -57,6 +61,10 @@ class RegisterShardRequest(BaseModel):
 
 class JoinShardRequest(BaseModel):
     name: str
+
+
+class ShardsResponse(BaseModel):
+    shards: list[str]
 
 
 class Shard(BaseModel):
@@ -315,6 +323,11 @@ async def create_table(request: CreateTableRequest) -> Empty:
     return Empty()
 
 
+@app.post("/list-tables")
+async def list_tables() -> TablesResponse:
+    return TablesResponse(tables=list(tables.values()))
+
+
 @app.post("/create")
 async def create(request: CreateRequest) -> Empty:
     key = row_key(request.table, request.record)
@@ -366,6 +379,12 @@ async def register_shard(request: RegisterShardRequest) -> Empty:
         },
     )
     return Empty()
+
+
+@app.get("/get-shards")
+async def get_shards() -> ShardsResponse:
+    """The names of the shards in the ring (a reported shard is not listed until it joins)."""
+    return ShardsResponse(shards=sorted(name for name, shard in shards.items() if shard.joined))
 
 
 @app.post("/join-shard")

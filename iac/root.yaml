@@ -23,14 +23,56 @@ Resources:
       Parameters:
         VpcId: !GetAtt Network.Outputs.VpcId
         PrivateSubnetId: !GetAtt Network.Outputs.PrivateSubnetAId
+        PrivateSubnetBId: !GetAtt Network.Outputs.PrivateSubnetBId
         ImageRepository: !Ref ImageRepository
         ImageDigest: !Ref ImageDigest
         ImageTag: !Ref ImageTag
+
+  Auth:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: auth.yaml
+
+  Gateway:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: gateway.yaml
+      Parameters:
+        VpcId: !GetAtt Network.Outputs.VpcId
+        SubnetId: !GetAtt Network.Outputs.PrivateSubnetAId
+        CoordinatorServiceArn: !GetAtt App.Outputs.CoordinatorServiceArn
+        McpServiceArn: !GetAtt App.Outputs.McpServiceArn
+        Issuer: !GetAtt Auth.Outputs.Issuer
+        ClientId: !GetAtt Auth.Outputs.ClientId
+
+  # Here and not in app.yaml: the gateway needs outputs of the app stack, so the app stack can not need the gateway.
+  CoordinatorFromGateway:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt App.Outputs.CoordinatorSecurityGroupId
+      SourceSecurityGroupId: !GetAtt Gateway.Outputs.VpcLinkSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 8080
+      ToPort: 8080
+
+  McpFromGateway:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt App.Outputs.McpSecurityGroupId
+      SourceSecurityGroupId: !GetAtt Gateway.Outputs.VpcLinkSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 8000
+      ToPort: 8000
 
   Monitoring:
     Type: AWS::CloudFormation::Stack
     Properties:
       TemplateURL: monitoring.yaml
+      Parameters:
+        ClusterName: !GetAtt App.Outputs.ClusterName
+        ApiId: !GetAtt Gateway.Outputs.ApiId
+        UserPoolId: !GetAtt Auth.Outputs.UserPoolId
+        ClientId: !GetAtt Auth.Outputs.ClientId
 
 Outputs:
   AlarmTopicArn:
@@ -45,3 +87,11 @@ Outputs:
     Value: !GetAtt App.Outputs.ClientSecurityGroupId
   CoordinatorUrl:
     Value: !GetAtt App.Outputs.CoordinatorUrl
+  ApiUrl:
+    Value: !GetAtt Gateway.Outputs.ApiUrl
+  UserPoolId:
+    Value: !GetAtt Auth.Outputs.UserPoolId
+  ClientId:
+    Value: !GetAtt Auth.Outputs.ClientId
+  LoginUrl:
+    Value: !GetAtt Auth.Outputs.LoginUrl

@@ -1,0 +1,45 @@
+# Login for the gateway (add-remote-access): a Cognito user pool whose JWTs
+# (JSON Web Tokens) the gateway checks. Only an administrator creates users.
+
+Resources:
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: capstone-users
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      UsernameAttributes: [email]
+
+  # Hosted login page. A prefix is unique per region, so the account id is part of it.
+  Domain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Sub capstone-${AWS::AccountId}
+
+  Client:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      # hosted login: authorization code; password flow: the CLI, to get a token without a browser
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid]
+      CallbackURLs: [http://localhost/callback]
+      SupportedIdentityProviders: [COGNITO]
+      ExplicitAuthFlows: [ALLOW_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      # a leaked token stops working after one hour
+      TokenValidityUnits: {AccessToken: hours, IdToken: hours}
+      AccessTokenValidity: 1
+      IdTokenValidity: 1
+
+Outputs:
+  UserPoolId:
+    Value: !Ref UserPool
+  ClientId:
+    Value: !Ref Client
+  Issuer:
+    Value: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+  LoginUrl:
+    Value: !Sub https://capstone-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com/login?client_id=${Client}&response_type=code&scope=openid&redirect_uri=http://localhost/callback
