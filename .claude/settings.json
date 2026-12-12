@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "ask": [
+      "mcp__capstone-store__delete",
+      "mcp__capstone-store__create_table"
+    ]
+  }
+}
