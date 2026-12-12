@@ -10,7 +10,7 @@ Thumbs.db
 .env.*
 *.pem
 .aws/
-claude_accessKeys.csv
+claude_*accessKeys.csv
 
 # CloudFormation build output (aws cloudformation package)
 packaged*.yaml
