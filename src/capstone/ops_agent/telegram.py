@@ -12,7 +12,8 @@ import logging
 import os
 import urllib.request
 
-from . import history
+from . import history, tools
+from . import menu as menu_module
 
 LIMIT = 4096
 log = logging.getLogger(__name__)
@@ -75,8 +76,11 @@ def _succeed(sfn, token, output):
         pass
 
 
-def _button(cb, store, tg, sfn, chat_id):
+def _button(cb, store, tg, sfn, chat_id, menu):
     action, entry_id = cb["data"].split(":")
+    if action == "m":
+        tg.send(chat_id, menu(entry_id))
+        return
     entry = history.waiting(store.read())
     if not entry or entry["id"] != entry_id or entry["type"] != "proposal":
         tg.send(chat_id, "This proposal is not waiting any more.")
@@ -88,6 +92,9 @@ def _button(cb, store, tg, sfn, chat_id):
 
 def _text(msg, store, tg, sfn, state_machine, trace_text, chat_id):
     text = msg.get("text", "")
+    if text == "/menu":
+        tg.send(chat_id, "Menu", menu_module.BUTTONS)
+        return
     if text == "/trace":
         tg.send(chat_id, trace_text())
         return
@@ -99,30 +106,63 @@ def _text(msg, store, tg, sfn, state_machine, trace_text, chat_id):
         sfn.start_execution(stateMachineArn=state_machine, input=json.dumps({"message": text}))
 
 
-def handle(update, store, tg, sfn, state_machine, trace_text, allowed):
-    """One update. The chat must be in `allowed`, otherwise nothing happens."""
+def handle(update, store, tg, sfn, state_machine, trace_text, allowed, menu=None):
+    """One update. The chat must be in `allowed`, otherwise nothing happens.
+    `menu(kind)` returns the text of a menu button."""
     cb = update.get("callback_query")
     msg = cb["message"] if cb else update.get("message")
     if not msg or msg["chat"]["id"] not in allowed:
         return
     chat_id = msg["chat"]["id"]
     if cb:
-        _button(cb, store, tg, sfn, chat_id)
+        _button(cb, store, tg, sfn, chat_id, menu)
     else:
         _text(msg, store, tg, sfn, state_machine, trace_text, chat_id)
 
 
-def webhook(event, store, tg, sfn, state_machine, trace_text, allowed, secret):
+def webhook(event, store, tg, sfn, state_machine, trace_text, allowed, secret, menu=None):
     """The HTTP API event. Always 200, so Telegram does not repeat a request we ignore."""
     given = {k.lower(): v for k, v in event.get("headers", {}).items()}
     sent = given.get("x-telegram-bot-api-secret-token", "")
     if hmac.compare_digest(sent.encode(), secret.encode()):
-        handle(json.loads(event["body"]), store, tg, sfn, state_machine, trace_text, allowed)
+        handle(json.loads(event["body"]), store, tg, sfn, state_machine, trace_text, allowed, menu)
     return {"statusCode": 200}
 
 
 def _param(ssm, name):
     return ssm.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"]
+
+
+def _menu_from_env(ssm):
+    """`menu(kind)` with the real clients. The gateway client is made on the first use of Tables,
+    so the secret is read only then, and it keeps its token while the container lives."""
+    import boto3  # in the Lambda runtime
+
+    env = os.environ
+    cluster, shard_ids = env["CLUSTER"], env["SHARD_IDS"].split(",")
+    cloudwatch, ecs = boto3.client("cloudwatch"), boto3.client("ecs")
+    autoscaling = boto3.client("application-autoscaling")
+    gateway = []
+
+    def get_gateway():
+        if not gateway:
+            gateway.append(
+                menu_module.Gateway(
+                    env["TOKEN_URL"],
+                    env["BOT_CLIENT_ID"],
+                    _param(ssm, env["CLIENT_SECRET_PARAM"]),
+                    env["BOT_SCOPE"],
+                    env["GATEWAY_URL"],
+                )
+            )
+        return gateway[0]
+
+    return lambda kind: menu_module.text(
+        kind,
+        lambda: tools.get_shard_state(ecs, autoscaling, cluster, shard_ids),
+        lambda **a: tools.get_metrics(cloudwatch, ecs, cluster, **a),
+        get_gateway,
+    )
 
 
 def webhook_handler(event, context):
@@ -140,4 +180,5 @@ def webhook_handler(event, context):
         lambda: json.dumps(trace.read(), indent=1)[-LIMIT:],
         {int(c) for c in os.environ["ALLOWED_CHAT_IDS"].split(",")},
         _param(ssm, os.environ["SECRET_PARAM"]),
+        _menu_from_env(ssm),
     )

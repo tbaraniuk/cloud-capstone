@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from capstone import history
+from capstone.ops_agent import history
 
 HAND_WRITTEN = {
     "entries": [

@@ -7,7 +7,7 @@ tools are passed in, so a test runs the loop with a fake model and fake tools.
 
 import os
 
-from . import history
+from . import history, tools
 
 END_TOOLS = ("propose_action", "ask_user", "finish")
 
@@ -121,6 +121,30 @@ def tick(store, trace, model, tools, max_steps, message=None):
         history.add(store, type="note", text=result["note"])
     trace.save()
     return result
+
+
+def tick_handler(event, context):
+    """Lambda function of one tick. The schedule sends `{}`, the webhook `{"message": text}`."""
+    import boto3  # in the Lambda runtime
+
+    env = os.environ
+    cluster, shard_ids = env["CLUSTER"], env["SHARD_IDS"].split(",")
+    cloudwatch, ecs = boto3.client("cloudwatch"), boto3.client("ecs")
+    autoscaling = boto3.client("application-autoscaling")
+    store = history.S3Store(env["BUCKET"], "history.json")
+    tool_functions = {
+        "get_metrics": lambda **a: tools.get_metrics(cloudwatch, ecs, cluster, **a),
+        "get_shard_state": lambda: tools.get_shard_state(ecs, autoscaling, cluster, shard_ids),
+        "read_history": store.read,
+    }
+    return tick(
+        store,
+        Trace(history.S3Store(env["BUCKET"], "trace.json")),
+        bedrock_model(boto3.client("bedrock-runtime"), env["MODEL_ID"]),
+        tool_functions,
+        int(env["MAX_STEPS"]),
+        event.get("message"),
+    )
 
 
 def history_handler(event, context):

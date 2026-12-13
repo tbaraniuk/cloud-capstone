@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from capstone import history, telegram
+from capstone.ops_agent import history, telegram
 
 CHAT, SECRET = 111, "s3cret"
 
