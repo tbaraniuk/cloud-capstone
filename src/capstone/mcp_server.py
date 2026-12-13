@@ -10,7 +10,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 COORDINATOR_URL = os.environ.get("COORDINATOR_URL", "http://127.0.0.1:8000")
 
 # One JSON body per call and no session, so any task of the service can serve any call.
-HTTP_OPTIONS = {"json_response": True, "stateless_http": True}
+HTTP_OPTIONS: dict[str, Any] = {"json_response": True, "stateless_http": True}
 
 mcp = MCPServer("capstone-store")
 client = httpx.AsyncClient(base_url=COORDINATOR_URL, trust_env=False, timeout=10)
