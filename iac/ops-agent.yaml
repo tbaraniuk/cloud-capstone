@@ -42,10 +42,6 @@ Parameters:
     Type: String
     Default: rate(5 minutes)
     Description: Schedule expression of the tick
-  WaitTimeoutSeconds:
-    Type: Number
-    Default: 3600
-    Description: How long a proposal or a question waits for its task token
   TokenParameter:
     Type: String
     Default: /capstone/telegram-bot-token
@@ -238,7 +234,6 @@ Resources:
         TickFunctionArn: !GetAtt TickFunction.Arn
         HistoryFunctionArn: !GetAtt HistoryFunction.Arn
         ExecutorFunctionArn: !GetAtt ExecutorFunction.Arn
-        WaitTimeout: !Ref WaitTimeoutSeconds
       Definition:
         StartAt: Tick
         States:
@@ -278,7 +273,7 @@ Resources:
           WaitApproval:
             Type: Task
             Resource: arn:aws:states:::lambda:invoke.waitForTaskToken
-            TimeoutSeconds: ${WaitTimeout}
+            TimeoutSeconds: 3600
             Parameters:
               FunctionName: ${HistoryFunctionArn}
               Payload:
@@ -327,7 +322,7 @@ Resources:
           AskUser:
             Type: Task
             Resource: arn:aws:states:::lambda:invoke.waitForTaskToken
-            TimeoutSeconds: ${WaitTimeout}
+            TimeoutSeconds: 3600
             Parameters:
               FunctionName: ${HistoryFunctionArn}
               Payload:
