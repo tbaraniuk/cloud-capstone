@@ -3,7 +3,11 @@
 # (GET: status, PATCH: start the next shard), the scalable target and the scaling policy.
 # The policy becomes an action of the p99 alarm in monitoring.yaml.
 #
-# Deploy with `aws cloudformation package`: it zips ../src/capstone for the functions.
+# PatchFunction is also the executor of the ops agent (ADR-0015): the webhook invokes it with
+# an action, and it adds or removes a shard and writes the result to the chat. Application
+# Auto Scaling only adds. It is in the VPC because a removal asks the coordinator to move keys.
+#
+# Deploy with `aws cloudformation package`: it zips ../src for the executor.
 
 Parameters:
   VpcId:
@@ -31,6 +35,10 @@ Parameters:
     Type: Number
     Default: 3
     Description: The length of ShardIds
+  TokenParameter:
+    Type: String
+    Default: /capstone/telegram-bot-token
+    Description: SecureString parameter with the token of the bot, to write the result of an approved action to the chat
   Cooldown:
     # start value, to be set from the measured time from PATCH to a joined shard (task 4.2)
     Type: Number
@@ -92,6 +100,9 @@ Resources:
               - Effect: Allow
                 Action: [ecs:DescribeServices, ecs:UpdateService]
                 Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service/${ClusterName}/shard-*
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TokenParameter}
 
   GetFunction:
     Type: AWS::Lambda::Function
@@ -114,10 +125,11 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       Runtime: python3.14
-      Handler: scaling.patch_handler
-      Code: ../src/capstone
+      Handler: capstone.scaling.patch_handler
+      Code: ../src
       Role: !GetAtt PatchRole.Arn
-      Timeout: 15
+      # a removal waits for the coordinator to move the keys (LEAVE_TIMEOUT in scaling.py is shorter)
+      Timeout: 300
       VpcConfig:
         SubnetIds: [!Ref SubnetId]
         SecurityGroupIds: [!Ref FunctionSecurityGroup]
@@ -127,7 +139,18 @@ Resources:
           SHARD_IDS: !Ref ShardIds
           COORDINATOR_URL: !Ref CoordinatorUrl
           MAX_CAPACITY: !Ref MaxCapacity
+          MIN_CAPACITY: !Ref MinCapacity
           COOLDOWN: !Ref Cooldown
+          TOKEN_PARAM: !Ref TokenParameter
+
+  # The webhook invokes the executor with InvocationType Event. Lambda repeats a failed async call
+  # twice by default, and a repeated removal would write a second message.
+  PatchAsyncConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref PatchFunction
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
 
   # --- endpoint ---
   # AWS_IAM: the call must have a valid SigV4 signature. The service-linked role of
@@ -234,6 +257,9 @@ Resources:
           - {MetricIntervalLowerBound: 0, ScalingAdjustment: 1}
 
 Outputs:
+  ExecutorFunctionArn:
+    Description: PatchFunction, invoked by the webhook of the ops agent
+    Value: !GetAtt PatchFunction.Arn
   ScalingPolicyArn:
     Description: Action of the p99 alarm in monitoring.yaml
     Value: !Ref ScalingPolicy

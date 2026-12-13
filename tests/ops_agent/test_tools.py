@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from capstone.ops_agent import tools
 
@@ -9,8 +9,17 @@ class FakeCloudWatch:
     def get_metric_data(self, **kwargs):
         self.asked = kwargs
         return {
-            "MetricDataResults": [{"Values": [310.04, 620.55]} for _ in kwargs["MetricDataQueries"]]
+            "MetricDataResults": [
+                {
+                    "Timestamps": [NOW - timedelta(minutes=2), NOW - timedelta(minutes=1)],
+                    "Values": [310.04, 620.55],
+                }
+                for _ in kwargs["MetricDataQueries"]
+            ]
         }
+
+    def describe_alarms(self):
+        return {"MetricAlarms": [{"AlarmName": "p99", "StateValue": "OK", "Threshold": 500.0}]}
 
 
 class FakeEcs:
@@ -58,7 +67,7 @@ def queries(cloudwatch):
 def test_coordinator_p99():
     cw = FakeCloudWatch()
     assert tools.get_metrics(cw, FakeEcs(), "c", "p99", 5, now=NOW) == {
-        "coordinator": [310.0, 620.5]
+        "coordinator": [["2026-01-01T11:58:00+00:00", 310.0], ["2026-01-01T11:59:00+00:00", 620.5]]
     }
     (stat,) = queries(cw)
     assert stat["Stat"] == "p99" and stat["Metric"]["MetricName"] == "Latency"
@@ -102,3 +111,9 @@ def test_shard_state_lists_counts_and_the_scaling_action():
     assert state["shards"]["shard-3"] == {"desired": 0, "running": 0}
     assert state["last_add"] == NOW.isoformat()
     assert state["scaling_actions"][0]["status"] == "Successful"
+
+
+def test_alarms_have_state_and_threshold():
+    assert tools.get_alarms(FakeCloudWatch()) == [
+        {"name": "p99", "state": "OK", "threshold": 500.0}
+    ]

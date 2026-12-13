@@ -34,30 +34,6 @@ Resources:
       AccessTokenValidity: 1
       IdTokenValidity: 1
 
-  # Scope of the Telegram bot (add-ops-agent): the only scope that /list-tables accepts besides openid.
-  ResourceServer:
-    Type: AWS::Cognito::UserPoolResourceServer
-    Properties:
-      UserPoolId: !Ref UserPool
-      Identifier: capstone-bot
-      Name: capstone-bot
-      Scopes:
-        - {ScopeName: read-tables, ScopeDescription: List the tables through the gateway}
-
-  # The bot logs in as an application, not as a person: client_credentials, with a secret.
-  # Its token has the scope capstone-bot/read-tables and no openid, so the gateway refuses it on every other route.
-  BotClient:
-    Type: AWS::Cognito::UserPoolClient
-    Properties:
-      UserPoolId: !Ref UserPool
-      GenerateSecret: true
-      AllowedOAuthFlowsUserPoolClient: true
-      AllowedOAuthFlows: [client_credentials]
-      AllowedOAuthScopes: [capstone-bot/read-tables]
-      SupportedIdentityProviders: [COGNITO]
-      TokenValidityUnits: {AccessToken: hours}
-      AccessTokenValidity: 1
-    DependsOn: ResourceServer
 
 Outputs:
   UserPoolId:
@@ -68,9 +44,5 @@ Outputs:
     Value: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
   LoginUrl:
     Value: !Sub https://capstone-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com/login?client_id=${Client}&response_type=code&scope=openid&redirect_uri=http://localhost/callback
-  BotClientId:
-    Value: !Ref BotClient
-  BotScope:
-    Value: capstone-bot/read-tables
   TokenUrl:
     Value: !Sub https://capstone-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com/oauth2/token

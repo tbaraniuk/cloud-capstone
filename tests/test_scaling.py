@@ -51,6 +51,7 @@ def environment(monkeypatch):
     monkeypatch.setenv("SHARD_IDS", "1,2,3")
     monkeypatch.setenv("COORDINATOR_URL", "http://coordinator")
     monkeypatch.setenv("MAX_CAPACITY", "3")
+    monkeypatch.setenv("MIN_CAPACITY", "2")
     monkeypatch.setenv("COOLDOWN", "300")
 
 
@@ -131,7 +132,8 @@ def started_ago(seconds, *shards):
 def test_patch_inside_the_cooldown_changes_nothing_and_returns_the_current_capacity():
     ecs = FakeEcs(counts("1", "2"), started_ago(60, 2))
     response = scaling.patch_handler({"body": json.dumps({"desiredCapacity": 3})}, None, ecs, NOW)
-    assert json.loads(response["body"]) == {"desiredCapacity": 2}  # so the target is not stuck
+    # so the target is not stuck, and the reason is there for the reader
+    assert json.loads(response["body"]) == {"desiredCapacity": 2, "reason": "cooldown"}
     assert ecs.updates == []
 
 
@@ -147,60 +149,104 @@ def test_patch_with_no_start_event_listed_has_no_cooldown():
     assert len(ecs.updates) == 3
 
 
-def agent(ecs, mode, action="add_shard", checked="add_shard"):
-    event = {"mode": mode, "action": action, "checked": checked}
-    return scaling.agent_handler(event, None, ecs, NOW)
+def invoke(ecs, action, leave=None, send=None, now=NOW):
+    """What the webhook does at an approved button. Returns the result, the chat, the leaves."""
+    chat, left = [], []
+    result = scaling.patch_handler(
+        {"action": action, "chat_id": 7},
+        None,
+        ecs,
+        now,
+        leave or left.append,
+        send or (lambda chat_id, text: chat.append((chat_id, text))),
+    )
+    return result, chat, left
 
 
-@pytest.mark.parametrize("action", ["remove_shard", "rebalance"])
-def test_agent_remove_and_rebalance_are_refused(action):
+def test_add_by_the_button_starts_the_next_shard_and_tells_the_chat():
     ecs = FakeEcs(counts("1", "2"))
-    assert agent(ecs, "check", action)["ok"] is False
-    assert agent(ecs, "run", action, action)["ok"] is False
-    assert ecs.updates == []
-
-
-def test_agent_add_above_the_maximum_is_refused():
-    ecs = FakeEcs(counts("1", "2", "3"))
-    assert agent(ecs, "check") == {
-        "ok": False,
-        "reason": "maximum number of shards",
-        "action": "add_shard",
-    }
-
-
-def test_agent_add_inside_the_cooldown_is_refused():
-    ecs = FakeEcs(counts("1", "2"), started_ago(60, 2))
-    assert agent(ecs, "check")["reason"] == "cooldown"
-
-
-def test_agent_check_allows_add_and_changes_nothing():
-    ecs = FakeEcs(counts("1", "2"))
-    assert agent(ecs, "check")["ok"] is True
-    assert ecs.updates == []
-
-
-def test_agent_run_adds_the_shard():
-    ecs = FakeEcs(counts("1", "2"))
-    assert agent(ecs, "run")["ok"] is True
+    result, chat, _ = invoke(ecs, "add_shard")
+    assert result == {"ok": True, "action": "add_shard", "shard": "3", "running": 3}
     assert sorted(ecs.updates) == ["shard-3-a", "shard-3-b", "shard-3-c"]
+    assert chat == [(7, "12:00 UTC\nShard 3 added. 3 of 3 shards run. Cooldown 300 s.")]
 
 
-def test_agent_run_of_another_action_than_the_checked_one_is_not_run():
+def test_remove_takes_the_highest_shard_and_the_keys_move_before_it_stops():
+    ecs = FakeEcs(counts("1", "2", "3"))
+    order = []
+    result, chat, _ = invoke(
+        ecs, "remove_shard", leave=lambda name: order.append((name, len(ecs.updates)))
+    )
+    assert order == [("shard-3", 0)]  # no service was stopped when the move was asked
+    assert result == {"ok": True, "action": "remove_shard", "shard": "3", "running": 2}
+    assert all(ecs.counts[f"shard-3-{r}"] == 0 for r in scaling.REPLICAS)
+    assert chat == [(7, "12:00 UTC\nShard 3 removed. 2 of 3 shards run. Cooldown 300 s.")]
+
+
+def test_a_failed_move_stops_nothing_and_says_why():
+    def failing(name):
+        raise OSError("coordinator unreachable")
+
+    ecs = FakeEcs(counts("1", "2", "3"))
+    result, chat, _ = invoke(ecs, "remove_shard", leave=failing)
+    assert result["ok"] is False and ecs.updates == []
+    assert chat == [(7, "12:00 UTC\nRefused: the keys could not be moved.")]
+
+
+@pytest.mark.parametrize(
+    ("running", "action", "reason"),
+    [
+        (("1", "2", "3"), "add_shard", "maximum number of shards"),
+        (("1", "2"), "remove_shard", "minimum number of shards"),
+        (("1", "2"), "rebalance", "rebalance is not supported"),
+    ],
+)
+def test_refusals_change_nothing_and_give_the_reason(running, action, reason):
+    ecs = FakeEcs(counts(*running))
+    result, chat, left = invoke(ecs, action)
+    assert result["reason"] == reason and ecs.updates == [] and left == []
+    assert chat == [(7, f"12:00 UTC\nRefused: {reason}.")]
+
+
+def test_the_executor_decides_on_the_state_at_the_press_not_on_the_proposal():
     ecs = FakeEcs(counts("1", "2"))
-    assert agent(ecs, "run", "add_shard", "rebalance")["ok"] is False
-    assert ecs.updates == []
+    invoke(ecs, "add_shard")  # another actor already added the shard
+    ecs.updates.clear()
+    result, _, _ = invoke(ecs, "add_shard")  # the old proposal is pressed
+    assert result["reason"] == "maximum number of shards" and ecs.updates == []
 
 
-def test_add_by_the_agent_and_add_by_patch_count_in_the_same_cooldown():
+def test_add_and_removal_count_in_the_same_cooldown():
     ecs = FakeEcs(counts("1", "2"))
-    agent(ecs, "run")
+    invoke(ecs, "add_shard")
     for service in ecs.updates:  # the start events that ECS writes after the update
         ecs.started[service] = NOW - timedelta(seconds=10)
     ecs.updates.clear()
-    response = scaling.patch_handler({"body": json.dumps({"desiredCapacity": 4})}, None, ecs, NOW)
-    assert ecs.updates == [] and json.loads(response["body"]) == {"desiredCapacity": 3}
-    ecs.counts.update({f"shard-3-{r}": 0 for r in "abc"})  # the other way round
-    ecs.counts.update({f"shard-2-{r}": 0 for r in "abc"})
-    ecs.started.update(started_ago(10, 1))
-    assert agent(ecs, "check")["reason"] == "cooldown"
+    assert invoke(ecs, "remove_shard")[0]["reason"] == "cooldown"
+    assert ecs.updates == []
+
+
+def test_a_removal_counts_in_the_cooldown_though_the_shard_no_longer_runs():
+    ecs = FakeEcs(counts("1", "2"), started_ago(10, 3))  # the stop event of shard 3
+    assert invoke(ecs, "add_shard")[0]["reason"] == "cooldown"
+
+
+def patch_at(ecs, wanted):
+    response = scaling.patch_handler(
+        {"body": json.dumps({"desiredCapacity": wanted})}, None, ecs, NOW
+    )
+    return json.loads(response["body"])
+
+
+def test_patch_never_removes_a_shard():
+    ecs = FakeEcs(counts("1", "2", "3"))
+    assert patch_at(ecs, 2) == {"desiredCapacity": 3} and ecs.updates == []
+
+
+def test_telegram_down_keeps_the_change():
+    def down(chat_id, text):
+        raise OSError("telegram down")
+
+    ecs = FakeEcs(counts("1", "2"))
+    result, _, _ = invoke(ecs, "add_shard", send=down)
+    assert result["ok"] is True and len(ecs.updates) == 3

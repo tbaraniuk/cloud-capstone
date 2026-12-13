@@ -1,194 +1,86 @@
 import json
+from datetime import UTC, datetime, timedelta
 
-import pytest
-
-from capstone.ops_agent import history, telegram
+from capstone.ops_agent import telegram
 
 CHAT, SECRET = 111, "s3cret"
+NOW = datetime(2026, 1, 1, 14, 15, tzinfo=UTC)
 
 
 class FakeTelegram:
-    def __init__(self, fail=False):
-        self.sent, self.fail = [], fail
+    def __init__(self):
+        self.sent = []
 
-    def send(self, chat_id, text, buttons=None):
-        if self.fail:
-            raise OSError("telegram down")
+    def send(self, chat_id, text, buttons=None, silent=False):
         self.sent.append((chat_id, text, buttons))
-        return 500 + len(self.sent)
 
 
-class FakeSfn:
-    class exceptions:
-        class TaskDoesNotExist(Exception):
-            pass
-
-        class InvalidToken(Exception):
-            pass
-
-        class TaskTimedOut(Exception):
-            pass
-
-    def __init__(self, used=False):
-        self.success, self.started, self.used = [], [], used
-
-    def send_task_success(self, taskToken, output):
-        if self.used:
-            raise self.exceptions.TaskDoesNotExist
-        self.success.append((taskToken, json.loads(output)))
-
-    def start_execution(self, stateMachineArn, input):
-        self.started.append(json.loads(input))
+VALID = f"a:add_shard:{int((NOW + timedelta(minutes=5)).timestamp())}"
 
 
-@pytest.fixture
-def store(tmp_path):
-    return history.LocalStore(tmp_path / "h.json")
-
-
-def proposal(store):
-    return history.save_waiting(
-        store, "proposal", {"action": "add_shard", "reasoning": "p99 1.2s"}, "TOK", "E1"
-    )
-
-
-def question(store):
-    entry = history.save_waiting(store, "question", {"question": "Peak hour?"}, "TOK", "E1")
-    telegram.notify(store, FakeTelegram(), CHAT, entry)
-    return history.waiting(store.read())
-
-
-def run(update, store, sfn=None, tg=None, chat=CHAT):
-    sfn, tg = sfn or FakeSfn(), tg or FakeTelegram()
-    update = {k: {**v, "chat": {"id": chat}} if k == "message" else v for k, v in update.items()}
-    telegram.handle(update, store, tg, sfn, "ARN", lambda: "TRACE", {CHAT})
-    return sfn, tg
-
-
-def button(data, chat=CHAT):
+def button(data=VALID, chat=CHAT):
     return {"callback_query": {"data": data, "message": {"chat": {"id": chat}}}}
 
 
-def text(body, reply_to=None):
-    msg = {"text": body}
-    if reply_to:
-        msg["reply_to_message"] = {"message_id": reply_to}
-    return {"message": msg}
+def text(msg, chat=CHAT, **extra):
+    return {"message": {"text": msg, "chat": {"id": chat}, **extra}}
 
 
-def test_notify_sends_proposal_with_buttons_that_hold_the_id_not_the_token(store):
-    entry, tg = proposal(store), FakeTelegram()
-    telegram.notify(store, tg, CHAT, entry)
-    _, body, buttons = tg.sent[0]
-    assert "add_shard" in body and "p99 1.2s" in body
-    assert buttons == [("Approve", f"a:{entry['id']}"), ("Reject", f"r:{entry['id']}")]
-    assert all("TOK" not in d and len(d) <= 64 for _, d in buttons)
+def run(update, chat_ids=(CHAT,)):
+    tg, agent, executor = FakeTelegram(), [], []
+    telegram.handle(update, tg, agent.append, executor.append, set(chat_ids), now=NOW)
+    return tg.sent, agent, executor
 
 
-def test_notify_failure_leaves_the_entry_waiting(store):
-    entry = proposal(store)
-    telegram.notify(store, FakeTelegram(fail=True), CHAT, entry)
-    assert history.waiting(store.read())["task_token"] == "TOK"
+def test_approve_before_the_time_invokes_the_executor_with_the_action_and_the_chat():
+    sent, _, executor = run(button())
+    assert executor == [{"action": "add_shard", "chat_id": CHAT}] and sent == []
 
 
-def test_message_is_cut_to_the_limit():
-    class Capture(telegram.Telegram):
-        def __init__(self):
-            pass
-
-    sent = {}
-    import urllib.request
-
-    class R:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-        def read(self, *a):
-            return b'{"result": {"message_id": 1}}'
-
-    orig = urllib.request.urlopen
-    urllib.request.urlopen = lambda req, timeout: (sent.update(body=json.loads(req.data)), R())[1]
-    try:
-        tg = Capture()
-        tg.url = "https://x"
-        tg.send(1, "a" * 5000)
-    finally:
-        urllib.request.urlopen = orig
-    assert len(sent["body"]["text"]) == telegram.LIMIT
+def test_approve_for_a_removal_invokes_the_executor_the_same_way():
+    update = button(f"a:remove_shard:{int((NOW + timedelta(minutes=5)).timestamp())}")
+    assert run(update)[2] == [{"action": "remove_shard", "chat_id": CHAT}]
 
 
-def test_approve_and_reject_return_the_token(store):
-    entry = proposal(store)
-    sfn, _ = run(button(f"a:{entry['id']}"), store)
-    assert sfn.success == [("TOK", {"decision": "approve"})]
-    sfn, _ = run(button(f"r:{entry['id']}"), store)
-    assert sfn.success == [("TOK", {"decision": "reject"})]
+def test_approve_after_the_time_does_not_invoke_the_executor():
+    old = button(f"a:add_shard:{int((NOW - timedelta(seconds=1)).timestamp())}")
+    sent, _, executor = run(old)
+    assert executor == [] and sent == [
+        (CHAT, "14:15 UTC\nThe proposal is not valid any more.", None)
+    ]
 
 
-def test_button_of_an_old_entry_does_nothing(store):
-    proposal(store)
-    sfn, tg = run(button("a:oldid"), store)
-    assert sfn.success == [] and "not waiting" in tg.sent[0][1]
+def test_text_starts_a_run_with_the_text():
+    sent, agent, executor = run(text("why is the p99 high?"))
+    assert sent == [] and executor == []
+    assert agent == [{"message": "why is the p99 high?", "reply_to": None}]
 
 
-def test_button_when_nothing_waits_does_nothing(store):
-    sfn, _ = run(button("a:x"), store)
-    assert sfn.success == []
+def test_reply_to_a_message_of_the_bot_carries_its_text():
+    reply = {"text": "14:22 UTC · warning ...", "from": {"is_bot": True}}
+    _, agent, _ = run(text("then what?", reply_to_message=reply))
+    assert agent[0]["reply_to"] == "14:22 UTC · warning ..."
 
 
-def test_second_press_ends_without_error(store):
-    entry = proposal(store)
-    sfn, _ = run(button(f"a:{entry['id']}"), store, FakeSfn(used=True))
-    assert sfn.success == []
+def test_reply_to_a_message_of_a_person_is_not_a_message_of_the_agent():
+    reply = {"text": "hi", "from": {"is_bot": False}}
+    _, agent, _ = run(text("then what?", reply_to_message=reply))
+    assert agent[0]["reply_to"] is None
 
 
-def test_reply_to_the_question_is_the_answer(store):
-    q = question(store)
-    sfn, _ = run(text("evening", reply_to=q["message_id"]), store)
-    assert sfn.success == [("TOK", {"answer": "evening"})] and sfn.started == []
+def test_other_chat_does_nothing():
+    for update in (button(chat=999), text("hello", chat=999)):
+        assert run(update) == ([], [], [])
 
 
-def test_text_that_is_not_a_reply_is_a_message_and_the_question_waits(store):
-    question(store)
-    sfn, _ = run(text("skip the maximum"), store)
-    assert sfn.started == [{"message": "skip the maximum"}] and sfn.success == []
-    assert history.waiting(store.read())["type"] == "question"
+def event(secret):
+    update = text("hello")
+    return {"headers": {"X-Telegram-Bot-Api-Secret-Token": secret}, "body": json.dumps(update)}
 
 
-def test_reply_to_another_message_is_not_an_answer(store):
-    question(store)
-    sfn, _ = run(text("x", reply_to=1), store)
-    assert sfn.success == [] and sfn.started == [{"message": "x"}]
-
-
-def test_trace_command(store):
-    _, tg = run(text("/trace"), store)
-    assert tg.sent == [(CHAT, "TRACE", None)]
-
-
-def test_other_chat_does_nothing(store):
-    entry = proposal(store)
-    sfn, tg = run(button(f"a:{entry['id']}", chat=999), store)
-    assert sfn.success == [] and tg.sent == []
-    sfn, tg = run(text("hi"), store, chat=999)
-    assert sfn.started == [] and tg.sent == []
-
-
-def call_webhook(store, headers, sfn):
-    body = json.dumps(text("hi") | {"message": {"text": "hi", "chat": {"id": CHAT}}})
-    event = {"headers": headers, "body": body}
-    return telegram.webhook(event, store, FakeTelegram(), sfn, "ARN", lambda: "", {CHAT}, SECRET)
-
-
-def test_webhook_checks_the_secret_header(store):
-    sfn = FakeSfn()
-    assert call_webhook(store, {"X-Telegram-Bot-Api-Secret-Token": "wrong"}, sfn) == {
-        "statusCode": 200
-    }
-    assert call_webhook(store, {}, sfn)["statusCode"] == 200
-    assert sfn.started == []
-    call_webhook(store, {"X-Telegram-Bot-Api-Secret-Token": SECRET}, sfn)
-    assert sfn.started == [{"message": "hi"}]
+def test_wrong_secret_does_nothing_and_right_secret_acts_and_both_answer_200():
+    agent = []
+    for secret, expected in (("wrong", []), (SECRET, [{"message": "hello", "reply_to": None}])):
+        agent.clear()
+        reply = telegram.webhook(event(secret), FakeTelegram(), agent.append, None, {CHAT}, SECRET)
+        assert reply == {"statusCode": 200} and agent == expected

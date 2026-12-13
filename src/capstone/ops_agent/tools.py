@@ -21,10 +21,10 @@ def coordinator_service(ecs, cluster):
 
 
 def get_metrics(cloudwatch, ecs, cluster, metric, minutes, shard=None, now=None):
-    """`p99` (ms, Capstone/Latency) or `cpu` (%, maximum per minute, AWS/ECS), one value a minute.
+    """`p99` (ms, Capstone/Latency) or `cpu` (%, maximum per minute, AWS/ECS), one `[time, value]` a minute.
 
     Without `shard` it is the coordinator, with `shard` ("shard-1" or "1") the leader's p99,
-    or the CPU of each of the three services of the shard. Oldest value first.
+    or the CPU of each of the three services of the shard. Oldest value first. A minute without data is missing, so the gap shows in the times.
     """
     if metric not in ("p99", "cpu"):
         return {"error": f"unknown metric {metric}, use p99 or cpu"}
@@ -68,13 +68,24 @@ def get_metrics(cloudwatch, ecs, cluster, metric, minutes, shard=None, now=None)
         ScanBy="TimestampAscending",
     )
     return {
-        label: [round(v, 1) for v in result["Values"]]
+        label: [
+            [t.isoformat(), round(v, 1)]
+            for t, v in zip(result["Timestamps"], result["Values"], strict=True)
+        ]
         for label, result in zip(queries, reply["MetricDataResults"], strict=True)
     }
 
 
+def get_alarms(cloudwatch):
+    """State and threshold of every alarm."""
+    return [
+        {"name": a["AlarmName"], "state": a["StateValue"], "threshold": a["Threshold"]}
+        for a in cloudwatch.describe_alarms()["MetricAlarms"]
+    ]
+
+
 def get_shard_state(ecs, autoscaling, cluster, shard_ids):
-    """Desired and running tasks per shard (3 each when it runs), the last add, and the last
+    """Desired and running tasks per shard (3 each when it runs), the last add or removal, and the last
     five scaling actions of Application Auto Scaling (it does not list adds of this agent)."""
     shards, starts = {}, []
     for shard_id in shard_ids:
@@ -83,8 +94,7 @@ def get_shard_state(ecs, autoscaling, cluster, shard_ids):
             "desired": sum(s["desiredCount"] for s in services),
             "running": sum(s["runningCount"] for s in services),
         }
-        if scaling.is_running(services):
-            starts.append(scaling.started_at(services))
+        starts.append(scaling.started_at(services))
     last_add = max((t for t in starts if t), default=None)
     activities = autoscaling.describe_scaling_activities(
         ServiceNamespace="custom-resource", MaxResults=5
