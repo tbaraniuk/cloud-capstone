@@ -97,6 +97,13 @@ def shard_client():
         yield client
 
 
+def wait_for(condition, seconds=5):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "condition not met"
+        time.sleep(0.05)
+
+
 def wait_writable(leader, seconds=10):
     """Wait until the leader has caught up and counts its followers.
 
@@ -116,3 +123,11 @@ def wait_writable(leader, seconds=10):
             pass
         assert time.monotonic() < deadline, "the leader did not become writable"
         time.sleep(0.1)
+
+
+@pytest.fixture(autouse=True)
+def cache_off(monkeypatch):
+    """Tests read the same key again and again and expect shard calls; test_read_cache.py turns it on."""
+    from capstone import coordinator
+
+    monkeypatch.setattr(coordinator.cache, "ttl", 0)

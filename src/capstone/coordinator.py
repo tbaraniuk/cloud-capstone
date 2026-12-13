@@ -11,6 +11,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel
 
+from capstone.cache import ReadCache
 from capstone.observability import metrics
 from capstone.observability.health import router as health_router
 from capstone.observability.jsonlog import APP_LOGGER, Event, TraceMiddleware, traced_client
@@ -103,7 +104,12 @@ shards = load_shards()  # name -> replicas; the ring has the names with `joined`
 ring = Ring([name for name, shard in shards.items() if shard.joined])
 lock = RWLock()  # record requests: shared; /join-shard: exclusive
 METRIC_DIMENSIONS = {"role": "coordinator", "shard": "-"}  # a dimension value can not be empty
+cache = ReadCache(
+    float(os.environ.get("CACHE_TTL_SECONDS", "10")),  # 0 turns the cache off
+    int(os.environ.get("CACHE_MAX_ENTRIES", "10000")),
+)
 turns: dict[str, int] = {}  # shard name -> reads so far, for round-robin
+shard_client: httpx.AsyncClient  # set by `lifespan`
 
 
 def register_table(table: CreateTableRequest) -> None:
@@ -192,6 +198,28 @@ def without_offset(answer: dict) -> dict:
     return {key: value for key, value in answer.items() if key != "offset"}
 
 
+def cache_key(body: RowKey) -> tuple[str, str, str]:
+    return body.table, body.partition_key, body.sort_key
+
+
+async def read_cached(body: RowKey) -> dict[str, Any] | None:
+    """The record of the key (None if there is none), from the cache when it holds it.
+
+    /read and /exists share one entry per key, so a miss asks the shards for /get.
+    A failed read raises and is not stored.
+    """
+    if not cache.on:
+        return (await read_owner("/get", body))["record"]
+    hit, record = cache.get(cache_key(body))
+    if hit:
+        metrics.emit(METRIC_DIMENSIONS, {"CacheHits": (1, "Count")})
+        return record
+    metrics.emit(METRIC_DIMENSIONS, {"CacheMisses": (1, "Count")})
+    record = (await read_owner("/get", body))["record"]
+    cache.put(cache_key(body), record)
+    return record
+
+
 async def read_owner(path: str, body: RowKey) -> dict:
     """Read from two replicas of the owner shard (R = 2, `quorum-reads`).
 
@@ -207,8 +235,8 @@ async def read_owner(path: str, body: RowKey) -> dict:
         turns[name] = first + 1
         order = [replicas[(first + i) % len(replicas)] for i in range(len(replicas))]
         asked = order[:2]
-        answers = await asyncio.gather(*(ask(a, path, body) for a in asked))
-        answers = [a for a in answers if a is not None]
+        replies = await asyncio.gather(*(ask(a, path, body) for a in asked))
+        answers = [a for a in replies if a is not None]
         if len(answers) < 2 and order[2:]:
             spare = await ask(order[2], path, body)
             if spare is not None:
@@ -299,7 +327,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
-app.add_exception_handler(RequestValidationError, invalid_body)
+# Starlette types a handler as taking `Exception`; this one takes the subclass it is registered for
+app.add_exception_handler(RequestValidationError, invalid_body)  # type: ignore[arg-type]
 app.add_middleware(TraceMiddleware)
 app.add_middleware(
     metrics.RequestMetrics,
@@ -332,26 +361,29 @@ async def list_tables() -> TablesResponse:
 async def create(request: CreateRequest) -> Empty:
     key = row_key(request.table, request.record)
     await call_leader("/put", Row(**key.model_dump(), record=request.record))
+    cache.drop(cache_key(key))  # after the write: a drop before it could be undone by a read
     return Empty()
 
 
 @app.post("/read")
 async def read(request: KeyRequest) -> RecordResponse:
-    answer = await read_owner("/get", row_key(request.table, request.key))
-    if answer["record"] is None:
+    record = await read_cached(row_key(request.table, request.key))
+    if record is None:
         raise HTTPException(404, "record not found")
-    return RecordResponse(record=answer["record"])
+    return RecordResponse(record=record)
 
 
 @app.post("/exists")
 async def exists(request: KeyRequest) -> ExistsResponse:
-    answer = await read_owner("/exists", row_key(request.table, request.key))
-    return ExistsResponse(**answer)
+    record = await read_cached(row_key(request.table, request.key))
+    return ExistsResponse(exists=record is not None)
 
 
 @app.post("/delete")
 async def delete(request: KeyRequest) -> Empty:
-    await call_leader("/delete", row_key(request.table, request.key))
+    key = row_key(request.table, request.key)
+    await call_leader("/delete", key)
+    cache.drop(cache_key(key))
     return Empty()
 
 
