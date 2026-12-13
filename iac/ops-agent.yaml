@@ -1,16 +1,16 @@
-# Ops agent (ADR-0015, add-ops-agent): a Step Functions Standard state machine runs one
-# tick. EventBridge Scheduler starts it on a fixed interval, and the user starts it with
-# a message to the Telegram bot, or with `aws stepfunctions start-execution` and
-# {"message": "..."}.
+# Ops agent (ADR-0015, add-ops-agent): EventBridge Scheduler invokes AgentFunction on a fixed
+# interval, and the user starts a run with a text message to the Telegram bot (the webhook
+# invokes AgentFunction asynchronously).
 #
-# The tick Lambda function runs the agent loop on Bedrock and has no right to change a
-# service. Only the executor function has `ecs:UpdateService`. A proposal and a question
-# wait for a task token. The user returns it with the buttons of the Telegram bot (a webhook
-# behind its own HTTP API), or with `aws stepfunctions send-task-success`.
+# One run builds a snapshot, calls Bedrock once (no tools) and sends the report to the chat.
+# AgentFunction has no right to change a service. WebhookFunction has no right to change a
+# service and no Bedrock: on the Approve button it invokes the executor (PatchFunction of
+# autoscaling.yaml), which checks the limits, adds or removes the shard and writes the result to
+# the chat.
 #
-# Before the deploy, two SecureString parameters of SSM Parameter Store must exist (CloudFormation
-# can not create them): the token of the bot, the secret that is given to Telegram with
-# `setWebhook` (`secret_token`), and the secret of the app client of the bot (menu button Tables). The webhook URL is in the outputs.
+# Before the deploy, two SecureString parameters of SSM Parameter Store must exist
+# (CloudFormation can not create them): the token of the bot and the secret that is given to
+# Telegram with `setWebhook` (`secret_token`). The webhook URL is in the outputs.
 #
 # Deploy with `aws cloudformation package`: it zips ../src (the package `capstone`).
 
@@ -27,21 +27,36 @@ Parameters:
     Type: Number
     Default: 3
     Description: Most shards that the executor allows
+  MinCapacity:
+    # the same value as MinCapacity of autoscaling.yaml
+    Type: Number
+    Default: 2
+    Description: Fewest shards that the executor keeps
   Cooldown:
     Type: Number
     Default: 300
-    Description: Seconds between two adds of a shard, by the agent or by Application Auto Scaling
+    Description: Seconds between two changes of the number of shards
+  QuietMinutes:
+    # not tuned by a measurement
+    Type: Number
+    Default: 30
+    Description: Minutes that the p99 must stay low before the agent proposes to remove a shard
+  QuietP99Ms:
+    # not tuned by a measurement
+    Type: Number
+    Default: 200
+    Description: The p99 of the coordinator in ms that counts as low
   ModelId:
     Type: String
-    Description: Bedrock model ID, or inference profile ID, of the agent loop
-  MaxSteps:
+    Description: Bedrock model ID, or inference profile ID, of the agent
+  ButtonSeconds:
     Type: Number
-    Default: 8
-    Description: Cap on the model calls of one run
+    Default: 600
+    Description: Seconds that the Approve button of a proposal stays valid
   ScheduleInterval:
     Type: String
     Default: rate(5 minutes)
-    Description: Schedule expression of the tick
+    Description: Schedule expression of a run
   TokenParameter:
     Type: String
     Default: /capstone/telegram-bot-token
@@ -50,39 +65,15 @@ Parameters:
     Type: String
     Default: /capstone/telegram-webhook-secret
     Description: SecureString parameter with the secret that Telegram sends in the header of every webhook call
-  BotSecretParameter:
-    Type: String
-    Default: /capstone/telegram-bot-client-secret
-    Description: SecureString parameter with the secret of the app client of the bot in auth.yaml (the Tables button)
-  TokenUrl:
-    Type: String
-    Description: Token endpoint of the Cognito domain, https://<domain>.auth.<region>.amazoncognito.com/oauth2/token
-  BotClientId:
-    Type: String
-    Description: Id of the app client of the bot in auth.yaml
-  BotScope:
-    Type: String
-    Description: Scope of the resource server in auth.yaml that only /list-tables accepts
-  GatewayUrl:
-    Type: String
-    Description: ApiUrl output of gateway.yaml
   ChatId:
     Type: Number
     Description: The only chat that the bot answers to and writes to
+  ExecutorFunctionArn:
+    Type: String
+    Description: ExecutorFunctionArn output of autoscaling.yaml
 
 Resources:
-  # --- history file and traces ---
-
-  Bucket:
-    Type: AWS::S3::Bucket
-    Properties:
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: true
-        BlockPublicPolicy: true
-        IgnorePublicAcls: true
-        RestrictPublicBuckets: true
-
-  # --- agent: reads, never changes a service ---
+  # --- agent: reads and asks the model, never changes a service ---
 
   AgentRole:
     Type: AWS::IAM::Role
@@ -102,7 +93,7 @@ Resources:
                 Action: [bedrock:InvokeModel]
                 Resource: "*"
               - Effect: Allow
-                Action: [cloudwatch:GetMetricData, cloudwatch:GetMetricStatistics]
+                Action: [cloudwatch:GetMetricData, cloudwatch:DescribeAlarms]
                 Resource: "*"
               - Effect: Allow
                 Action: [ecs:DescribeServices]
@@ -113,267 +104,43 @@ Resources:
               - Effect: Allow
                 Action: [application-autoscaling:DescribeScalingActivities]
                 Resource: "*"
+              # The agent writes the report to the chat, so it reads the token of the bot.
               - Effect: Allow
-                Action: [s3:GetObject, s3:PutObject]
-                Resource: !Sub ${Bucket.Arn}/*
-              - Effect: Allow
-                Action: s3:ListBucket
-                Resource: !GetAtt Bucket.Arn
+                Action: ssm:GetParameter
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TokenParameter}
 
-  TickFunction:
+  AgentFunction:
     Type: AWS::Lambda::Function
     Properties:
       Runtime: python3.14
-      Handler: capstone.ops_agent.agent.tick_handler
+      Handler: capstone.ops_agent.agent.agent_handler
       Code: ../src
       Role: !GetAtt AgentRole.Arn
+      # longer than the read timeout of the model client, so a slow model is a message
       Timeout: 120
       Environment:
         Variables:
-          BUCKET: !Ref Bucket
           CLUSTER: !Ref ClusterName
           SHARD_IDS: !Ref ShardIds
           MODEL_ID: !Ref ModelId
-          MAX_STEPS: !Ref MaxSteps
-
-  # Its own role: this function reads the token of the bot, and the tick function (which runs
-  # the model) does not.
-  HistoryRole:
-    Type: AWS::IAM::Role
-    Properties:
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - {Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}
-      ManagedPolicyArns:
-        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-      Policies:
-        - PolicyName: history-and-token
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Effect: Allow
-                Action: [s3:GetObject, s3:PutObject]
-                Resource: !Sub ${Bucket.Arn}/*
-              - Effect: Allow
-                Action: s3:ListBucket
-                Resource: !GetAtt Bucket.Arn
-              - Effect: Allow
-                Action: ssm:GetParameter
-                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TokenParameter}
-
-  # Saves a waiting entry with its token, records the decision, marks an entry expired.
-  HistoryFunction:
-    Type: AWS::Lambda::Function
-    Properties:
-      Runtime: python3.14
-      Handler: capstone.ops_agent.agent.history_handler
-      Code: ../src
-      Role: !GetAtt HistoryRole.Arn
-      Timeout: 15
-      Environment:
-        Variables:
-          BUCKET: !Ref Bucket
           TOKEN_PARAM: !Ref TokenParameter
           NOTIFY_CHAT_ID: !Ref ChatId
-
-  # --- executor: the only code that changes the number of shards ---
-
-  ExecutorRole:
-    Type: AWS::IAM::Role
-    Properties:
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - {Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}
-      ManagedPolicyArns:
-        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-      Policies:
-        - PolicyName: change-shard-services
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Effect: Allow
-                Action: [ecs:DescribeServices, ecs:UpdateService]
-                Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service/${ClusterName}/shard-*
-
-  ExecutorFunction:
-    Type: AWS::Lambda::Function
-    Properties:
-      Runtime: python3.14
-      Handler: capstone.scaling.agent_handler
-      Code: ../src
-      Role: !GetAtt ExecutorRole.Arn
-      Timeout: 30
-      Environment:
-        Variables:
-          CLUSTER: !Ref ClusterName
-          SHARD_IDS: !Ref ShardIds
+          MIN_CAPACITY: !Ref MinCapacity
           MAX_CAPACITY: !Ref MaxCapacity
           COOLDOWN: !Ref Cooldown
+          QUIET_MINUTES: !Ref QuietMinutes
+          QUIET_P99_MS: !Ref QuietP99Ms
+          BUTTON_SECONDS: !Ref ButtonSeconds
 
-  # --- state machine ---
-
-  StateMachineRole:
-    Type: AWS::IAM::Role
+  # The webhook starts a run with InvocationType Event. Lambda repeats a failed async call twice
+  # by default, and a repeat would send the same report again.
+  AgentAsyncConfig:
+    Type: AWS::Lambda::EventInvokeConfig
     Properties:
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - {Effect: Allow, Principal: {Service: states.amazonaws.com}, Action: "sts:AssumeRole"}
-      Policies:
-        - PolicyName: invoke-the-functions
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Effect: Allow
-                Action: lambda:InvokeFunction
-                Resource: [!GetAtt TickFunction.Arn, !GetAtt HistoryFunction.Arn, !GetAtt ExecutorFunction.Arn]
-
-  # Lambda results are in `Payload`. A wait state returns what the user sent with the token.
-  StateMachine:
-    Type: AWS::StepFunctions::StateMachine
-    Properties:
-      StateMachineType: STANDARD
-      RoleArn: !GetAtt StateMachineRole.Arn
-      DefinitionSubstitutions:
-        TickFunctionArn: !GetAtt TickFunction.Arn
-        HistoryFunctionArn: !GetAtt HistoryFunction.Arn
-        ExecutorFunctionArn: !GetAtt ExecutorFunction.Arn
-      Definition:
-        StartAt: Tick
-        States:
-          Tick:
-            Type: Task
-            Resource: arn:aws:states:::lambda:invoke
-            Parameters:
-              FunctionName: ${TickFunctionArn}
-              Payload.$: $
-            ResultPath: $.tick
-            Next: Route
-
-          Route:
-            Type: Choice
-            Choices:
-              - {Variable: $.tick.Payload.end, StringEquals: propose_action, Next: CheckAction}
-              - {Variable: $.tick.Payload.end, StringEquals: ask_user, Next: AskUser}
-            Default: Done
-
-          CheckAction:
-            Type: Task
-            Resource: arn:aws:states:::lambda:invoke
-            Parameters:
-              FunctionName: ${ExecutorFunctionArn}
-              Payload:
-                mode: check
-                action.$: $.tick.Payload.action
-            ResultPath: $.check
-            Next: Accepted
-
-          Accepted:
-            Type: Choice
-            Choices:
-              - {Variable: $.check.Payload.ok, BooleanEquals: true, Next: WaitApproval}
-            Default: Done
-
-          WaitApproval:
-            Type: Task
-            Resource: arn:aws:states:::lambda:invoke.waitForTaskToken
-            TimeoutSeconds: 3600
-            Parameters:
-              FunctionName: ${HistoryFunctionArn}
-              Payload:
-                op: save
-                kind: proposal
-                content:
-                  action.$: $.tick.Payload.action
-                  reasoning.$: $.tick.Payload.reasoning
-                token.$: $$.Task.Token
-                execution.$: $$.Execution.Id
-            ResultPath: $.answer
-            Catch:
-              - {ErrorEquals: [States.Timeout], ResultPath: $.error, Next: Expire}
-            Next: RecordDecision
-
-          RecordDecision:
-            Type: Task
-            Resource: arn:aws:states:::lambda:invoke
-            Parameters:
-              FunctionName: ${HistoryFunctionArn}
-              Payload:
-                op: decide
-                execution.$: $$.Execution.Id
-                output.$: $.answer
-            ResultPath: $.entry
-            Next: Approved
-
-          Approved:
-            Type: Choice
-            Choices:
-              - {Variable: $.answer.decision, StringEquals: approve, Next: RunAction}
-            Default: Done
-
-          # The action from the history file, and the one that the check accepted.
-          RunAction:
-            Type: Task
-            Resource: arn:aws:states:::lambda:invoke
-            Parameters:
-              FunctionName: ${ExecutorFunctionArn}
-              Payload:
-                mode: run
-                action.$: $.entry.Payload.action
-                checked.$: $.check.Payload.action
-            End: true
-
-          AskUser:
-            Type: Task
-            Resource: arn:aws:states:::lambda:invoke.waitForTaskToken
-            TimeoutSeconds: 3600
-            Parameters:
-              FunctionName: ${HistoryFunctionArn}
-              Payload:
-                op: save
-                kind: question
-                content:
-                  question.$: $.tick.Payload.question
-                token.$: $$.Task.Token
-                execution.$: $$.Execution.Id
-            ResultPath: $.answer
-            Catch:
-              - {ErrorEquals: [States.Timeout], ResultPath: $.error, Next: Expire}
-            Next: RecordAnswer
-
-          RecordAnswer:
-            Type: Task
-            Resource: arn:aws:states:::lambda:invoke
-            Parameters:
-              FunctionName: ${HistoryFunctionArn}
-              Payload:
-                op: decide
-                execution.$: $$.Execution.Id
-                output.$: $.answer
-            ResultPath: $.entry
-            Next: ForgetMessage
-
-          # The message of the user is already in the history file, so the loop that
-          # continues after the answer must not add it again.
-          ForgetMessage:
-            Type: Pass
-            Result: {}
-            Next: Tick
-
-          Expire:
-            Type: Task
-            Resource: arn:aws:states:::lambda:invoke
-            Parameters:
-              FunctionName: ${HistoryFunctionArn}
-              Payload:
-                op: expire
-                execution.$: $$.Execution.Id
-            End: true
-
-          Done:
-            Type: Succeed
+      FunctionName: !Ref AgentFunction
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
 
   # --- schedule ---
 
@@ -385,13 +152,13 @@ Resources:
         Statement:
           - {Effect: Allow, Principal: {Service: scheduler.amazonaws.com}, Action: "sts:AssumeRole"}
       Policies:
-        - PolicyName: start-the-tick
+        - PolicyName: start-a-run
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
               - Effect: Allow
-                Action: states:StartExecution
-                Resource: !Ref StateMachine
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt AgentFunction.Arn
 
   Schedule:
     Type: AWS::Scheduler::Schedule
@@ -399,9 +166,11 @@ Resources:
       ScheduleExpression: !Ref ScheduleInterval
       FlexibleTimeWindow: {Mode: "OFF"}
       Target:
-        Arn: !Ref StateMachine
+        Arn: !GetAtt AgentFunction.Arn
         RoleArn: !GetAtt SchedulerRole.Arn
         Input: "{}"
+        # a failed run is not repeated: the next tick is a new run, and a repeat would report twice
+        RetryPolicy: {MaximumRetryAttempts: 0}
 
   # --- Telegram webhook ---
 
@@ -420,18 +189,11 @@ Resources:
             Version: "2012-10-17"
             Statement:
               - Effect: Allow
-                Action: s3:GetObject
-                Resource: !Sub ${Bucket.Arn}/*
-              - Effect: Allow
-                Action: s3:ListBucket
-                Resource: !GetAtt Bucket.Arn
-              - Effect: Allow
                 Action: ssm:GetParameter
                 Resource:
                   - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TokenParameter}
                   - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${WebhookSecretParameter}
-                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${BotSecretParameter}
-              # The menu buttons read, like the agent. No ecs:UpdateService.
+              # The menu reads the shards, the metrics and the scaling actions.
               - Effect: Allow
                 Action: [cloudwatch:GetMetricData]
                 Resource: "*"
@@ -444,13 +206,10 @@ Resources:
               - Effect: Allow
                 Action: [application-autoscaling:DescribeScalingActivities]
                 Resource: "*"
+              # The webhook starts a run of the agent and the executor, and changes no service itself.
               - Effect: Allow
-                Action: states:StartExecution
-                Resource: !Ref StateMachine
-              # SendTaskSuccess does not support a resource: the token is the key.
-              - Effect: Allow
-                Action: states:SendTaskSuccess
-                Resource: "*"
+                Action: lambda:InvokeFunction
+                Resource: [!GetAtt AgentFunction.Arn, !Ref ExecutorFunctionArn]
 
   WebhookFunction:
     Type: AWS::Lambda::Function
@@ -462,18 +221,13 @@ Resources:
       Timeout: 30
       Environment:
         Variables:
-          BUCKET: !Ref Bucket
+          AGENT_FUNCTION: !Ref AgentFunction
+          EXECUTOR_FUNCTION: !Ref ExecutorFunctionArn
           TOKEN_PARAM: !Ref TokenParameter
           SECRET_PARAM: !Ref WebhookSecretParameter
           ALLOWED_CHAT_IDS: !Ref ChatId
-          STATE_MACHINE_ARN: !Ref StateMachine
           CLUSTER: !Ref ClusterName
           SHARD_IDS: !Ref ShardIds
-          CLIENT_SECRET_PARAM: !Ref BotSecretParameter
-          TOKEN_URL: !Ref TokenUrl
-          BOT_CLIENT_ID: !Ref BotClientId
-          BOT_SCOPE: !Ref BotScope
-          GATEWAY_URL: !Ref GatewayUrl
 
   # The only route is POST /telegram, so every other path is answered 404 by the gateway.
   # The function itself checks the secret header and the chat.
@@ -517,9 +271,3 @@ Outputs:
   WebhookUrl:
     Description: Give it to Telegram with `setWebhook` and `secret_token`
     Value: !Sub https://${WebhookApi}.execute-api.${AWS::Region}.amazonaws.com/telegram
-  StateMachineArn:
-    Description: For `aws stepfunctions start-execution` (a message) and for the traces
-    Value: !Ref StateMachine
-  BucketName:
-    Description: history.json and the traces
-    Value: !Ref Bucket

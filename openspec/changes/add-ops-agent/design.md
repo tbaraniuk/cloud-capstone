@@ -1,154 +1,142 @@
 ## Context
 
 See proposal.md - Why. [ADR-0015](../../../adrs/0015-ops-agent.md) fixes the
-model (Bedrock), the shape (an agent loop with tools in one Lambda function
-inside a Step Functions Standard state), what starts a tick, the history file,
-the approval with a task token, and what the model may do. The executor is the
-Lambda function that `add-autoscaling` builds for `PATCH`
+model (Bedrock), the shape (a snapshot built by code and one model call), what
+starts a run, the chat as the history, the approval by a button, and what the
+model may do. The executor is the function in `scaling.py` that `add-autoscaling`
+builds for `PATCH`
 ([ADR-0014](../../../adrs/0014-autoscaling-mechanism.md)).
 
 ## Goals / Non-Goals
 
-**Goals:** one tick end to end: schedule or user message, history check, agent
-loop, executor check, approval, executor run. The loop can be run on a laptop
-with fake tools.
+**Goals:** one run end to end: schedule or user message, snapshot, one model
+call, report in the chat, button, executor check, add a shard. The snapshot and
+the verdict can be tested on a laptop with a fake model and fake clients.
 
-**Non-Goals:** `remove_shard` and `rebalance` (the executor refuses them), a
-lock for the history file.
+**Non-Goals:** `rebalance`, a scale-in policy of Application Auto Scaling, a
+memory of the model between runs.
 
 ## Decisions
 
 The choices and their alternatives are in ADR-0015. Below is only what the code
 and the templates need on top of it.
 
-- `iac/ops-agent.yaml` holds the state machine, the EventBridge Scheduler
-  schedule, the S3 bucket (`history.json` and the traces), and the Lambda
-  functions. The interval of the schedule, the cap on the steps of the loop,
-  the Bedrock model ID, the cooldown of the executor and the timeout of the
-  wait for a task token (one for a proposal and for a question) are template
-  parameters. Their values are set when the task that deploys them is done.
-- The state machine has these states: read the history, a choice on
-  "proposal or question waits" (if yes, the message of the user, if any, is
-  added and the execution ends), the agent loop, a choice on the result. After
-  `propose_action` it has the executor check, then a state that saves the
-  proposal with the task token and waits (`waitForTaskToken`). After `ask_user`
-  it has the same kind of state for the question. After the wait a state
-  records the decision, then the executor runs an approved action, or the
-  agent loop continues with the answer. `finish`, a refusal, a reject and a
-  timeout end the execution. A `Catch` on the wait states catches the timeout
-  and marks the entry `expired`.
-- The agent loop is plain Python with a list of tools. The tools are passed to
-  the loop, so a test passes fake tools and a fake model. The history code
-  reads and writes either S3 or a local file with the same interface.
-- The agent has its own IAM role: Bedrock invoke, CloudWatch read, ECS describe,
-  S3 read and write on its bucket. It has no `ecs:UpdateService`. The executor
-  has its own role with `ecs:UpdateService` on the shard services only.
-- The executor gets two entries: the one behind `PATCH` (from `add-autoscaling`)
-  and one for the agent that takes an action. This change writes the check
-  function and changes `PATCH` to call it. Both entries call it, so they share
-  the minimum, the maximum and the cooldown. `add-autoscaling` is implemented
-  first, and its `PATCH` is changed here. The entry for the
-  agent is called twice for one proposal: once to check before the wait, once
-  to run after the approval, with the check repeated. The action is stored with
-  the task token, so the second call runs the action that was checked.
-- `remove_shard` and `rebalance` return a refusal from the check. Nothing else
-  in the executor changes when the rebalancing algorithm comes.
-- The task token is returned with `send-task-success`. The output is
-  `{"decision": "approve"}` or `{"decision": "reject"}` for a proposal, and
-  `{"answer": "..."}` for a question. A reject is not `send-task-failure`, so a
-  failure of the wait means a real error or the timeout. A message of the user
-  is a `start-execution` with the message as input. The first state of the
-  tick appends it to the history file, also when something waits.
-- The channel is a Telegram bot. The webhook has its own HTTP API in
-  `ops-agent.yaml`, not a route of `gateway.yaml`, because that gateway checks
-  a Cognito JWT on every route and Telegram can not send one. The route is
-  `POST /telegram`.
-  - The webhook Lambda function accepts a request only if the header
-    `X-Telegram-Bot-Api-Secret-Token` equals the secret given to `setWebhook`
-    and the `chat_id` is in the allowlist (a template parameter). Otherwise it
-    does nothing.
-  - The Lambda function that saves a waiting entry sends it to the chat with
-    the buttons Approve and Reject. A failure of Telegram goes to the log, the
-    entry is still saved, and the CLI still works.
-  - `callback_data` is the id of the entry, because it is limited to 64 bytes
-    and a task token is longer. The webhook reads the token from the history
-    file and compares the id with the entry that waits now, so a button of an
-    old entry does nothing.
-  - An answer to a question is a reply (`reply_to_message`) to the message of
-    the question. A text message that is not such a reply is a message of the
-    user and goes to `start-execution`.
-  - A second `send-task-success` for the same token fails. The webhook treats
-    that error as done, because Telegram repeats a webhook that was slow.
-  - A message to the chat is cut to 4096 characters. `/trace` returns the trace
-    of the last run, which the tick writes to `trace.json` in the bucket.
-  - The token of the bot is in SSM Parameter Store (SecureString). The template
-    gives the function the right to read it, and the function reads it when it
-    runs, so the token is not in a variable of the function. The secret of the webhook
-    header is a second SecureString parameter. The Lambda functions that talk
-    to Telegram are outside the VPC and reach it directly.
-- The menu: the command `/menu` sends the buttons Shards, Metrics, Scaling
-  actions and Tables. `callback_data` is `m:shards`, `m:metrics`, `m:actions`
-  or `m:tables`, and it passes the same `chat_id` check as the other buttons.
-  - Shards, Metrics and Scaling actions run the code of `get_shard_state` and
-    `get_metrics` in the webhook Lambda function, so its role gets the same
-    read-only rights as the role of the agent and no `ecs:UpdateService`.
-  - Tables calls `POST /list-tables` on the gateway of `add-remote-access`,
-    not the coordinator. The coordinator has one checked entry (the gateway)
-    for every reader, and a second direct path from the Lambda function would
-    be protected only by a security group and would not show in the logs of
-    the gateway.
-  - The bot has its own Cognito app client with `client_credentials`. The
-    function gets a token from the token endpoint of the Cognito domain with
-    the client id and the secret, keeps it in a variable of the module until it
-    expires (one hour), and sends it as `Authorization: Bearer`. The secret of
-    the client is a SecureString in SSM Parameter Store, read when the function
-    runs, as the token of the bot.
-  - A resource server in `auth.yaml` defines the scope of the bot. The gateway
-    accepts the new client in the audience. `/list-tables` accepts the scope of
-    the bot and `openid`, and every other route accepts only `openid`, so the
-    token of the bot can not reach `/create` or `/delete`.
-  - If Cognito or the gateway fails, the function sends a short message to the
-    chat and nothing else changes.
+- `iac/ops-agent.yaml` holds the schedule, the two Lambda functions, the HTTP
+  API of the webhook, and the IAM roles. The interval of the schedule, the
+  Bedrock model ID, the cooldown, the maximum, and the time that a button stays
+  valid are template parameters. Their values are set when the task that
+  deploys them is done.
+- `AgentFunction` runs one run: it builds the snapshot, calls the model, sends
+  the report to the chat, and writes the prompt and the answer to CloudWatch
+  Logs. The schedule sends `{}` and the webhook sends `{"message": text,
+  "reply_to": text or null}`. The model client has a read timeout shorter than
+  the timeout of the function, so a slow model gives the message "model not
+  available" and not a timeout of the function.
+- The snapshot is built from the code of `get_metrics` and `get_shard_state`.
+  `get_metrics` returns the timestamps with the values. The alarm states come
+  from `DescribeAlarms` of CloudWatch. The limits (minimum, maximum, cooldown) are the
+  environment variables of the executor, so the prompt and the executor use
+  the same numbers.
+- The verdict is the answer of Bedrock Converse with `toolChoice` set to one
+  tool, `report`. Its schema has the status, the summary, the reasoning, and an
+  action with the enum `none`, `add_shard` and `remove_shard`. The system prompt says that a
+  message of the user is a request, not a fact, and that the proposal must name
+  the metric values.
+- The report: first line `HH:MM UTC · status`, then the summary, the reasoning
+  and a last line with the action (`Proposal: add_shard` or `Action: none`),
+  cut to 4096 characters. Status `ok` without a proposal is sent
+  with `disable_notification`. A proposal gets the Approve button.
+- The button: `callback_data` is `a:<action>:<unix time>`, where the time is
+  the send time plus the parameter. The limit of `callback_data` is 64 bytes.
+  There is no Reject button: a proposal that nobody presses does nothing.
+- The executor is one Lambda function in the VPC (`scaling.py`). It has
+  `ecs:UpdateService` and `ecs:DescribeServices` on the shard services, the
+  token of the bot, and a way to the coordinator. `PATCH` calls it with
+  `desiredCapacity` and adds a shard only when that number is above the running
+  shards. The webhook calls it with `{"action", "chat_id"}`. It reads the
+  running shards itself, checks the maximum, the minimum and the cooldown, and
+  does the action. `WebhookFunction` has no `ecs:UpdateService` and no Bedrock,
+  only `lambda:InvokeFunction` on the executor.
+- On Approve the webhook checks the time and invokes the executor with
+  `InvocationType` `Event`, then returns 200. A removal moves keys and can
+  take longer than the timeout of the webhook, so the executor writes the result
+  to the chat (`HH:MM UTC`, then one line, for example `Shard 3 added. 3 of 3
+  shards run. Cooldown 300 s.`). A press after the time, and a refusal, write
+  the reason the same way. The `PATCH` path has no `chat_id` and writes
+  nothing.
+- Removal: the executor takes the highest running shard, calls `/leave-shard` on
+  the coordinator (the mirror of `/join-shard`, defined by [ADR-0018](../../../adrs/0018-rebalancing.md)),
+  and only after it succeeds sets the desired count of the three services to 0.
+  Reads continue during the move and writes wait. If the call fails, nothing is
+  stopped and the reason goes to the chat.
+- A text message: the webhook calls `AgentFunction` with `InvokeType` `Event`
+  and returns 200 to Telegram at once. A reply to a message of the agent
+  (`reply_to_message`) adds the text of that message as `reply_to`.
+- The webhook has its own HTTP API in `ops-agent.yaml`, not a route of
+  `gateway.yaml`, because that gateway checks a Cognito JWT on every route and
+  Telegram can not send one. The route is `POST /telegram`. The function
+  accepts a request only if the header `X-Telegram-Bot-Api-Secret-Token` equals
+  the secret given to `setWebhook` and the `chat_id` is in the allowlist
+  (a template parameter). It always returns 200, so Telegram does not repeat a
+  request that we ignore.
+- The token of the bot and the secret of the webhook header are SecureString
+  parameters of SSM Parameter Store. The functions read them when they run, so
+  they are not in a variable of the function. The functions are outside the VPC
+  and reach Telegram directly. `AgentFunction` reads the token of the bot; the
+  model has no tools, so it can not read it.
+- The menu: the command `/menu` sends the buttons Shards, Metrics and Scaling
+  actions. `callback_data` is `m:shards`, `m:metrics` or `m:actions`, and it
+  passes the same `chat_id` check as the other buttons. A button runs the code
+  of the snapshot in the webhook function, so its role has read access to ECS,
+  CloudWatch and Application Auto Scaling. Metrics is one line per series, so a
+  message stays under 4096 characters.
 
 ## Risks / Trade-offs
 
-- [The history file has no append, so a message of the user that arrives during
-  a tick can overwrite an entry] → accepted in ADR-0015. A waiting proposal or
-  question stops scheduled ticks, so only a message of the user can collide.
 - [The model gives a wrong reasoning, and nothing in the code checks it] → the
-  user approves, and the executor checks the action itself.
-- [The agent proposes a shard that Application Auto Scaling just added] →
-  `get_shard_state` returns the recent scaling actions, and the cooldown of the
-  executor refuses the second add.
-- [A tick costs tokens when everything is fine] → the cap on the steps, and no
-  model call while a proposal or a question waits. The real cost per tick is
-  measured in the verify task.
+  user reads the reasoning before pressing Approve, and the executor checks the
+  action at the press.
+- [The model sees only the snapshot: a metric that is not in it is invisible,
+  and a change slower than the window of the snapshot (60 minutes) is not
+  seen] → accepted in ADR-0015. A new metric is a change of the snapshot code.
+- [The model does not remember the earlier runs, so it can propose the same
+  action every run] → the snapshot holds the limits and the last add, so the
+  model has the reason to answer `none` at the maximum or inside the cooldown.
+  The executor refuses anyway.
+- [The agent proposes a shard that Application Auto Scaling just added] → the
+  snapshot holds the recent scaling actions and the last add, and the cooldown
+  of the executor refuses the second add.
+- [A run costs tokens when everything is fine, and sends a message] → the
+  message is silent. The real cost per run is measured in the verify task.
 - [The model may not be enabled in the region of the stack] → not checked in
   ADR-0015. The first task checks it before anything else is built.
 - [A refused `PATCH` changes what Application Auto Scaling sees] → how AWS
   reacts to an error or to `Failed` is already measured in task 4.2 of
   `add-autoscaling`. Task 3.2 here checks that a refusal inside the cooldown
   does not leave the scalable target stuck.
-- [The executor needs the minimum, the maximum and the last scaling time] →
-  the minimum and the maximum are the numbers of the scalable target in
-  `add-autoscaling` (2 and 3). The last scaling time comes from the ECS service
-  events of the shard services, because both Application Auto Scaling and the
-  agent change a shard through ECS (`UpdateService`), so one source sees both.
-  The events are text, and ECS keeps only the latest ones of a service, so task
-  3.4 checks that the time of the last add is found and what happens when the
-  event is gone.
-- [The webhook URL is public, and it can approve a change of the shards] →
-  the secret header and the allowlist of `chat_id` are checked first, and the
-  executor checks the action again whoever approved it.
-- [The token of the bot leaks] → whoever has it can write as the bot, but an
-  approval still needs the secret header and an allowlisted `chat_id`.
-- [The secret of the bot client leaks] → whoever has it gets a token that only
-  `/list-tables` accepts, because the other routes need `openid`. Task 6.5
-  checks it.
-- [Telegram repeats a webhook, or a user presses an old button] → the id of the
-  entry is compared with the waiting entry, and a repeated token is not an
-  error.
-- [A proposal or a question that nobody answers blocks the ticks] → the timeout
-  closes the execution and marks the entry `expired`. Task 5.7 checks it.
-- [A proposal is approved long after the metrics were read] → the executor
-  repeats the check before the run, and the timeout limits the age.
+- [The executor needs the maximum and the last scaling time] → the maximum is
+  the number of the scalable target in `add-autoscaling` (3). The last scaling
+  time comes from the ECS service events of the shard services, because both
+  Application Auto Scaling and the button change a shard through ECS
+  (`UpdateService`), so one source sees both. The events are text, and ECS
+  keeps only the latest ones of a service, so task 3.4 checks that the time of
+  the last add is found and what happens when the event is gone.
+- [Two calls pass the check at the same time] → with a minimum of 2 and a
+  maximum of 3 every pair ends in a valid state. Two adds target the same shard
+  and the second changes nothing. Two removals target the same highest shard,
+  and the coordinator moves its keys once. An add and a remove can not both pass:
+  at 2 running the remove is refused, at 3 the add is refused.
+- [A removal is slower than a timeout] → the webhook does not wait for it. The
+  executor has its own timeout, and the result comes to the chat.
+- [The webhook URL is public, and it can add a shard] → the secret header and
+  the allowlist of `chat_id` are checked first, and the executor checks the
+  action again at the press.
+- [The token of the bot leaks] → whoever has it can write as the bot, but a
+  press of Approve still needs the secret header and an allowlisted `chat_id`.
+- [Telegram repeats a webhook, or a user presses an old button] → the time in
+  the button limits its age, and a second add is refused by the cooldown.
+- [A proposal is approved long after the metrics were read] → the time in the
+  button limits the age, and the executor repeats the check at the press. It
+  does not check whether the load is still high.
+- [The chat is the only history] → the prompt and the answer of every run are
+  also in CloudWatch Logs.

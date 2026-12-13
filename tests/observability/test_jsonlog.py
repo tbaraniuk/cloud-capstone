@@ -134,6 +134,7 @@ def test_coordinator_events(lines, tmp_path, monkeypatch):
             coordinator.RegisterShardRequest(name="s", leader="http://l", followers=[])
         )
         await coordinator.join_shard(coordinator.JoinShardRequest(name="s"))
+        await asyncio.gather(*coordinator.join_tasks.values())  # the background task
 
     asyncio.run(run())
     assert [(l["event"], l["level"]) for l in lines()] == [
@@ -341,6 +342,8 @@ def test_trace_id_crosses_coordinator_and_shard(servers, tmp_path):
         == 200
     )
     assert post("/join-shard", {"name": "s"}).status_code == 200
+    while httpx.get(f"{c}/join-status/s", trust_env=False).json()["state"] != "done":
+        time.sleep(0.05)
     trace = uuid.uuid4().hex
     assert (
         post(

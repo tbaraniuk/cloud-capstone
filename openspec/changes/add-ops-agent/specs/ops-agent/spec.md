@@ -1,126 +1,121 @@
 ## Purpose
 
-Defines the ops agent: what starts a run, what the model may read and do, where
-it keeps what it saw before, and how a proposed change of the shards is
-approved and checked before it runs.
+Defines the ops agent: what starts a run, what the model sees and answers, what
+is sent to the chat, and how a proposed change of the shards is approved and
+checked before it runs.
 
 ## ADDED Requirements
 
-### Requirement: Start of a tick
-A tick SHALL start on a fixed schedule and on a message of the user. Both
-SHALL start the same workflow, and one execution SHALL be one tick.
+### Requirement: Start of a run
+A run SHALL start on a fixed schedule and when the user writes a text message to
+the bot. One run SHALL make one call to the model.
 
-#### Scenario: Scheduled tick
+#### Scenario: Scheduled run
 - **WHEN** the schedule fires
-- **THEN** one execution of the workflow starts
+- **THEN** one run starts and the model is called once
 
 #### Scenario: Message of the user
-- **WHEN** the user sends a message
-- **THEN** one execution of the workflow starts and the message is added to the history file
+- **WHEN** the user writes a text message to the bot
+- **THEN** one run starts with the text of the message in the prompt
 
-### Requirement: Nothing waiting
-A tick SHALL read the history file first. If a proposal or a question waits for
-the user, the tick SHALL end without a model call. A message of the user that
-starts a tick while a proposal or a question waits SHALL be added to the history
-file and SHALL NOT be taken as an answer.
+### Requirement: Snapshot
+Before the call, the code SHALL build a snapshot and put it in the prompt. The
+snapshot SHALL hold the p99 latency and the CPU of the coordinator and of each
+shard, one value per minute with its timestamp; the state and the threshold of the alarms; the
+shards with their desired and running counts; the recent scaling actions of
+Application Auto Scaling; the minimum and the maximum number of shards, the
+cooldown and the time of the last add; and the current time. The model SHALL have no tools.
 
-#### Scenario: Proposal waits
-- **WHEN** a tick starts and the history file has a proposal that waits
-- **THEN** the tick ends and the model is not called
+#### Scenario: A minute without data
+- **WHEN** a metric has no value for one minute
+- **THEN** the snapshot shows the timestamps of the values it has, so the gap is visible
 
-#### Scenario: Question waits
-- **WHEN** a tick starts and the history file has a question that waits
-- **THEN** the tick ends and the model is not called
+#### Scenario: Limits in the snapshot
+- **WHEN** the maximum number of shards is running
+- **THEN** the snapshot shows the running count, the minimum, the maximum and the cooldown
 
-#### Scenario: Message while something waits
-- **WHEN** the user sends a message and a proposal or a question waits
-- **THEN** the message is added to the history file, the tick ends, and the model is not called
+### Requirement: Verdict
+The model SHALL answer with one forced tool call that holds a status (`ok`,
+`warning` or `critical`), a summary, the reasoning with the metric values, and
+an action (`none`, `add_shard` or `remove_shard`). No other action SHALL be accepted.
 
-### Requirement: Tools of the model
-The model SHALL have these tools only: `get_metrics`, `get_shard_state`,
-`read_history`, `ask_user`, `propose_action` and `finish`. `get_metrics` SHALL
-read CloudWatch for a metric and a time window, for the coordinator or for one
-shard. `get_shard_state` SHALL return the shards, their desired and running
-counts, and the recent scaling actions of Application Auto Scaling. No tool
-SHALL change a service, a shard or a record.
+#### Scenario: Nothing wrong
+- **WHEN** the metrics are normal
+- **THEN** the verdict has status `ok` and action `none`
 
-#### Scenario: Metric of one shard
-- **WHEN** the model calls `get_metrics` for one shard and a time window
-- **THEN** the call returns the values of that metric for that shard in that window
+#### Scenario: Another action
+- **WHEN** the model answers with an action other than `none`, `add_shard` or `remove_shard`
+- **THEN** the run makes no proposal and the chat gets a message about the wrong answer
 
-#### Scenario: Recent scaling actions
-- **WHEN** Application Auto Scaling added a shard a few minutes ago and the model calls `get_shard_state`
-- **THEN** the result lists that scaling action
+### Requirement: Report in the chat
+Every run SHALL send a message to the Telegram chat with the time, the status,
+the summary, the reasoning and the action of the verdict. A message with status `ok` and no proposal SHALL
+be sent without a notification. A message with another status, or with a
+proposal, SHALL be sent with a notification. A message SHALL be cut to 4096
+characters. The full prompt and the answer SHALL be written to CloudWatch Logs.
 
-### Requirement: Ends of a run
-A run SHALL end with `propose_action`, `ask_user` or `finish`. The loop SHALL
-have a cap on the number of steps. A run that reaches the cap SHALL end with no
-proposal.
+#### Scenario: Quiet run
+- **WHEN** a scheduled run ends with status `ok`
+- **THEN** the chat gets the message without a notification
 
-#### Scenario: Nothing to do
-- **WHEN** the model calls `finish` with a note
-- **THEN** the run ends and the note is saved in the history file
+#### Scenario: Bad run
+- **WHEN** a run ends with status `critical`
+- **THEN** the chat gets the message with a notification and the reasoning with the metric values
 
-#### Scenario: Cap reached
-- **WHEN** the model has used the maximum number of steps and has not ended the run
-- **THEN** the run ends, no action is proposed, and the trace shows that the cap was reached
+#### Scenario: Telegram is not reachable
+- **WHEN** the message can not be sent
+- **THEN** the error and the verdict are in CloudWatch Logs
 
-### Requirement: Proposal with reasoning
-`propose_action` SHALL name one action (add a shard, remove a shard, or
-rebalance) and the reasoning with the metric values that support it. The
-proposal SHALL be saved in the history file as waiting.
+### Requirement: Question by a text message
+A text message of the user SHALL be answered in the chat by a run that has the
+text in the prompt. When the text is a reply to a message of the agent, the text
+of that message SHALL be in the prompt too. A message of the user SHALL be a
+request, not a fact.
 
-#### Scenario: Proposal saved
-- **WHEN** the model calls `propose_action`
-- **THEN** the history file holds the action, the reasoning and the metric values, and the proposal is marked as waiting
+#### Scenario: Question
+- **WHEN** the user writes "why is the p99 high?"
+- **THEN** the chat gets a message whose reasoning answers with the metric values of the snapshot
 
-### Requirement: Question to the user
-`ask_user` SHALL save the question in the history file as waiting, and the
-workflow SHALL wait for a task token. The user SHALL answer by returning the
-token with the answer. The answer SHALL be saved in the history file, and the
-workflow SHALL go back to the agent loop, which reads the question and the
-answer from the history file.
+#### Scenario: Reply to the agent
+- **WHEN** the user replies to a message of the agent
+- **THEN** the prompt holds the text of the message of the agent and the reply
 
-#### Scenario: Question and answer
-- **WHEN** the model calls `ask_user` and the user answers later with the token
-- **THEN** nothing calls the model while the user is away, and after the answer the loop runs again and reads both from the history file
+### Requirement: Proposal and approval by a button
+A verdict with action `add_shard` or `remove_shard` SHALL be sent with an
+Approve button. The button SHALL hold the action and the time after which it is
+not valid, and SHALL NOT hold anything else. When the user presses it, the
+webhook SHALL check the time, then invoke the executor asynchronously with the
+action and the `chat_id`, and answer Telegram at once. The executor SHALL write
+the result to the chat. A button that is not pressed SHALL do nothing.
 
-#### Scenario: Message instead of an answer
-- **WHEN** a question waits and the user sends a message with `start-execution`
-- **THEN** the message is added to the history file and the question still waits
+#### Scenario: Approved add
+- **WHEN** the user presses Approve for `add_shard` before the time in the button and the executor check allows the action
+- **THEN** a shard is added and the chat gets a message with the time, the shard that was added, the running and the maximum number of shards, and the cooldown
 
-### Requirement: Waiting for the user
-A proposal and a question SHALL both wait for a task token. The token SHALL be
-saved in the waiting entry of the history file. A wait SHALL have a timeout.
-When the timeout ends with no answer, the execution SHALL close, the entry
-SHALL be marked `expired`, and the next tick SHALL call the model.
+#### Scenario: Approved remove
+- **WHEN** the user presses Approve for `remove_shard` before the time in the button and the executor check allows the action
+- **THEN** the keys of the shard move to the other shards, the shard stops, and the chat gets a message with the time, the shard that was removed and the running number of shards
 
-#### Scenario: No answer
-- **WHEN** a proposal or a question waits and the timeout ends
-- **THEN** the execution closes, the entry is marked `expired`, and the next tick calls the model
+#### Scenario: Button too old
+- **WHEN** the user presses Approve after the time in the button
+- **THEN** no shard changes and the chat gets a message with the time and the reason: the proposal is not valid
 
-### Requirement: Approval of a proposal
-After the executor accepts a proposal, the workflow SHALL wait for a task token.
-The user SHALL approve or reject the proposal by returning the token with
-`decision` set to `approve` or `reject`. On reject the workflow SHALL end with
-no change. On approve the executor SHALL run the exact action that was proposed
-and checked, and no other.
+#### Scenario: Refused at the press
+- **WHEN** the user presses Approve and the maximum, the minimum or the cooldown no longer allows the action
+- **THEN** no shard changes and the chat gets a message with the time and the reason
 
-#### Scenario: Approved
-- **WHEN** the user approves a proposal to add a shard
-- **THEN** the executor runs that action and the history file records the decision
+#### Scenario: Button pressed twice
+- **WHEN** the user presses Approve twice
+- **THEN** one shard is added or removed and the second press gets the refusal of the check
 
-#### Scenario: Rejected
-- **WHEN** the user rejects a proposal
-- **THEN** no shard changes and the history file records the decision
+#### Scenario: Chat not reachable after the change
+- **WHEN** the executor changed the shards and the message to the chat can not be sent
+- **THEN** the change stays and the error is in CloudWatch Logs
 
 ### Requirement: Telegram channel
-The user SHALL talk to the agent through a Telegram bot, and the AWS CLI SHALL
-stay as a fallback. The webhook SHALL act on a request only if the header
+The webhook SHALL act on a request only if the header
 `X-Telegram-Bot-Api-Secret-Token` equals the secret and the `chat_id` is in the
-allowlist. A waiting proposal or question SHALL be sent to the chat. A message
-to the chat SHALL be cut to 4096 characters, and the command `/trace` SHALL
-return the trace of the last run.
+allowlist.
 
 #### Scenario: Wrong secret
 - **WHEN** a request comes with a wrong secret header
@@ -128,123 +123,122 @@ return the trace of the last run.
 
 #### Scenario: Other chat
 - **WHEN** a request comes from a `chat_id` that is not in the allowlist
-- **THEN** the webhook does nothing and no task token is returned
-
-#### Scenario: Telegram is not reachable
-- **WHEN** the message about a waiting entry can not be sent
-- **THEN** the entry is still saved as waiting and the AWS CLI can return its token
-
-### Requirement: Buttons and answers
-A proposal SHALL be sent with the buttons Approve and Reject. The data of a
-button SHALL be the id of the entry and SHALL NOT be the task token. The
-webhook SHALL take the token from the history file and SHALL act only if the id
-is the id of the entry that waits now. An answer to a question SHALL be a reply
-to the message of the question. Other text SHALL be a message of the user.
-
-#### Scenario: Press Approve
-- **WHEN** the user presses Approve on the proposal that waits
-- **THEN** the token is returned with `decision` set to `approve`
-
-#### Scenario: Old button
-- **WHEN** the user presses a button of an entry that is no longer the entry that waits
-- **THEN** nothing is returned and no shard changes
-
-#### Scenario: Button pressed twice
-- **WHEN** the webhook is called twice for the same button
-- **THEN** the second call ends with no error and nothing changes
-
-#### Scenario: Reply to the question
-- **WHEN** the user replies to the message of a question
-- **THEN** the token is returned with that text as `answer`
-
-#### Scenario: Text that is not a reply
-- **WHEN** the user writes text that is not a reply to a question that waits
-- **THEN** a tick starts with the text as a message, and the question still waits
+- **THEN** the webhook does nothing and no shard changes
 
 ### Requirement: Menu of the bot
-The bot SHALL have a menu with the buttons Shards, Metrics, Scaling actions and
-Tables, and a button SHALL only read. The webhook SHALL act on a button of the
-menu only for a `chat_id` in the allowlist. Tables SHALL call `POST
-/list-tables` on the gateway with a JWT that the bot gets from Cognito with its
-own app client (`client_credentials`). The scope of that client SHALL be
-accepted only by `/list-tables`.
+The bot SHALL have a menu with the buttons Shards, Metrics and Scaling actions,
+and a button SHALL only read. The webhook SHALL act on a button of the menu only
+for a `chat_id` in the allowlist.
 
 #### Scenario: Press Shards
 - **WHEN** the user presses Shards
-- **THEN** the chat gets the desired and running tasks of each shard and the last scaling actions
+- **THEN** the chat gets the desired and running tasks of each shard and the last add
 
-#### Scenario: Press Tables
-- **WHEN** the user presses Tables
-- **THEN** the bot sends the JWT of its client to `/list-tables` and the chat gets the list of tables
+#### Scenario: Press Metrics
+- **WHEN** the user presses Metrics
+- **THEN** the chat gets the p99 and the CPU of the last minutes, one line per series
 
-#### Scenario: Token of the bot on another route
-- **WHEN** the token of the bot is sent to a route other than `/list-tables`
-- **THEN** the gateway refuses it
+#### Scenario: Other chat
+- **WHEN** a button of the menu is pressed from a `chat_id` that is not in the allowlist
+- **THEN** the webhook does nothing
 
-#### Scenario: Gateway is not reachable
-- **WHEN** Cognito or the gateway fails after the user presses Tables
-- **THEN** the chat gets a short message that the tables are not available and nothing else changes
+### Requirement: Executor
+One function, the executor, SHALL be the only code that changes the number of
+running shards. The webhook SHALL call it with an action and a `chat_id`, and
+`PATCH` of the scaling endpoint SHALL call it with a `desiredCapacity`. The
+executor SHALL read the running shards when it runs and SHALL NOT take their
+number from the caller.
+
+#### Scenario: Late press
+- **WHEN** the state changed between the proposal and the press
+- **THEN** the executor decides on the state at the moment it runs
 
 ### Requirement: Executor checks
-Before it waits for approval, and again before it runs the action, the executor
-SHALL check the action against the minimum and the maximum number of shards and
-the cooldown. The executor SHALL refuse `remove_shard` and `rebalance`. The
-checks SHALL NOT depend on what the model or the user said.
+Before it adds or removes a shard, the executor SHALL check the action against
+the maximum number of shards, the minimum number of shards and the cooldown. The
+executor SHALL refuse every action other than `add_shard` and `remove_shard`.
+The checks SHALL NOT depend on what the model or the user said. A refusal SHALL
+return its reason.
 
 #### Scenario: Above the maximum
 - **WHEN** the model proposes to add a shard and the maximum number of shards is running
-- **THEN** the executor refuses the action and the workflow ends without waiting for approval
+- **THEN** the executor refuses the action when the button is pressed and the chat gets the reason
+
+#### Scenario: Below the minimum
+- **WHEN** the model proposes to remove a shard and the minimum number of shards is running
+- **THEN** the executor refuses the action and the chat gets the reason
 
 #### Scenario: Inside the cooldown
-- **WHEN** a shard was added by Application Auto Scaling inside the cooldown and the model proposes to add another
+- **WHEN** a shard was added or removed inside the cooldown and the user presses Approve
 - **THEN** the executor refuses the action
 
-#### Scenario: Remove a shard
-- **WHEN** the model proposes `remove_shard` or `rebalance`
-- **THEN** the executor refuses the action
+#### Scenario: Another action
+- **WHEN** an action other than `add_shard` and `remove_shard` reaches the executor
+- **THEN** the executor refuses it
 
 #### Scenario: User says to skip the checks
-- **WHEN** a message of the user asks to skip the minimum, the maximum or the cooldown
+- **WHEN** a message of the user asks to skip the maximum, the minimum or the cooldown
 - **THEN** the executor applies the checks as usual
 
+### Requirement: Removal of a shard
+The executor SHALL remove the highest running shard. It SHALL first ask the
+coordinator to move the keys of that shard to the other shards, and only after
+that stop the three services of the shard. During the move, reads SHALL continue
+and writes SHALL wait. There SHALL be no scale-in policy of Application Auto
+Scaling: only an approved `remove_shard` removes a shard.
+
+#### Scenario: Keys move first
+- **WHEN** the executor removes a shard
+- **THEN** the coordinator moves the keys before the desired count of the services goes to 0
+
+#### Scenario: The move fails
+- **WHEN** the coordinator can not move the keys
+- **THEN** the shard keeps running and stays in the ring, and the chat gets the reason
+
+#### Scenario: Reads during the move
+- **WHEN** a client reads a key while the keys of the shard move
+- **THEN** the read is answered
+
 ### Requirement: Same checks for Application Auto Scaling
-`PATCH` of the scaling endpoint SHALL apply the same checks as the agent: the
-minimum, the maximum and the cooldown. A shard added by the agent and a shard
+`PATCH` of the scaling endpoint SHALL call the same executor and apply the same
+checks as the button. A `PATCH` with a `desiredCapacity` that is not above the
+running shards SHALL change nothing. A shard added by the button and a shard
 added by Application Auto Scaling SHALL count in the same cooldown.
 
 #### Scenario: PATCH above the maximum
 - **WHEN** Application Auto Scaling calls `PATCH` with a `desiredCapacity` above the maximum
 - **THEN** the executor refuses it and no service changes
 
-#### Scenario: Agent adds, then the alarm fires
-- **WHEN** an approved action of the agent added a shard and the p99 alarm calls `PATCH` inside the cooldown
+#### Scenario: PATCH not above the running shards
+- **WHEN** Application Auto Scaling calls `PATCH` with a `desiredCapacity` below the running shards
+- **THEN** no shard is removed
+
+#### Scenario: Button adds, then the alarm fires
+- **WHEN** an approved proposal added a shard and the p99 alarm calls `PATCH` inside the cooldown
 - **THEN** the executor refuses the `PATCH`
 
-#### Scenario: Alarm adds, then the agent proposes
-- **WHEN** `PATCH` added a shard and the agent proposes to add another inside the cooldown
-- **THEN** the executor refuses the proposal
+#### Scenario: Alarm adds, then the user approves
+- **WHEN** `PATCH` added a shard and the user presses Approve inside the cooldown
+- **THEN** the executor refuses the action
 
-### Requirement: Rights of the agent
-The agent SHALL have no right to change an ECS service. Only the executor SHALL
-change the number of running shards.
+### Requirement: Rights
+`AgentFunction` SHALL have no right to change an ECS service. `WebhookFunction`
+SHALL have no right to change an ECS service and no right to call Bedrock. Only
+the executor SHALL change the number of running shards.
 
 #### Scenario: Agent tries to change a service
-- **WHEN** the code of the agent calls `UpdateService` with its own credentials
+- **WHEN** the code of `AgentFunction` calls `UpdateService` with its own credentials
 - **THEN** the call is denied
 
-### Requirement: Trace
-Every model message and every tool call of a run SHALL be written to a trace in
-S3.
-
-#### Scenario: Run with two tool calls
-- **WHEN** a run makes two tool calls and ends with `finish`
-- **THEN** the trace holds the model messages, both tool calls with their results, and the end
+#### Scenario: Webhook tries to change a service
+- **WHEN** the code of `WebhookFunction` calls `UpdateService` with its own credentials
+- **THEN** the call is denied
 
 ### Requirement: Model not available
-If the model can not be called, the tick SHALL make no proposal and SHALL write
-the error to the trace. Scaling by Application Auto Scaling SHALL NOT depend on
-the model.
+If the model can not be called, the run SHALL make no proposal and SHALL send a
+message with a notification to the chat. Scaling by Application Auto Scaling
+SHALL NOT depend on the model.
 
 #### Scenario: Bedrock error
 - **WHEN** the call to the model fails
-- **THEN** the tick ends with no proposal, the error is in the trace, and the p99 alarm still adds shards
+- **THEN** the run ends with no proposal, the chat gets a message that the model is not available, and the p99 alarm still adds shards

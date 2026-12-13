@@ -44,9 +44,9 @@ alarm.
 2. Application Auto Scaling sends `PATCH` to our endpoint with the new
    `desiredCapacity`.
 3. The code behind `PATCH` is the executor of
-   [ADR-0015](0015-ops-agent.md). It takes the next shard that has no running
-   tasks and sets the desired count of its three ECS services from 0 to 1
-   (`UpdateService`).
+   [ADR-0015](0015-ops-agent.md). For a `desiredCapacity` above the running
+   shards it takes the next shard that has no running tasks and sets the
+   desired count of its three ECS services from 0 to 1 (`UpdateService`).
 4. ECS starts the three tasks of the shard: `shard-N-a` (the leader),
    `shard-N-b` and `shard-N-c` (the followers).
 5. The new leader reports its followers to the coordinator and asks to join
@@ -80,8 +80,9 @@ sequenceDiagram
 ```
 
 The ops agent of [ADR-0015](0015-ops-agent.md) changes shards through the same
-executor, after the user approves. So the checks of the executor (minimum,
-maximum, cooldown) apply to Application Auto Scaling and to the agent alike.
+executor, after the user approves: the webhook invokes it directly. So the
+checks of the executor (minimum, maximum, cooldown) apply to Application Auto
+Scaling and to the agent alike.
 
 What changes in the code:
 
@@ -98,8 +99,13 @@ What changes in the code:
   shard: each shard keeps one leader and two followers
   ([ADR-0008](0008-replica-synchronisation.md)).
 
-Not in this ADR: scale in. A shard that stops serves no keys, so the keys
-must move first. This is part of the rebalancing algorithm.
+Scale in is not done by Application Auto Scaling: there is no scale-in policy
+and no second alarm. The ops agent removes a shard (`remove_shard`, after the
+user approves) through the same executor. A shard that stops serves no keys, so
+the executor first asks the coordinator to move the keys of the highest running
+shard, and only then sets the desired count of its three services to 0. During
+the migration reads continue and writes wait. The algorithm is decided in
+[ADR-0018](0018-rebalancing.md).
 
 ## How a shard is started: options
 
@@ -163,8 +169,9 @@ Chosen: the p99 alarm alone.
   100% CPU and the shards at 4–7%, so a third shard may not lower the p99. The
   alarm then stays in ALARM and the policy adds shards up to the maximum.
   Task 5.1 of the change checks whether the p99 falls after the shard joins.
-- **Joining takes an exclusive lock.** `/join-shard` holds the lock of the
-  coordinator while it migrates the keys, so record requests wait. A shard is
+- **Joining blocks writes.** `/join-shard` closes the write gate of the
+  coordinator while it migrates the keys, so write requests wait and reads
+  continue ([ADR-0018](0018-rebalancing.md)). A shard is
   added when the p99 is already high, so the p99 grows for the time of the
   migration. The damage is bounded by the maximum number of shards.
 
@@ -220,15 +227,14 @@ a Lambda function changes the shards.
 - The Lambda function must also keep the minimum and the maximum, and the
   pause between two actions. An alarm that fires again while a migration
   runs would add another shard.
-- Scale down after N quiet minutes needs a second alarm and its own
-  rules in the function.
 
 ## Open points
 
 Numbers and checks that this ADR does not have yet:
 
 - **Minimum and maximum** number of shards, **cooldown**, and the **N
-  minutes** of scale down.
+  minutes** and the p99 level after which the ops agent may propose
+  `remove_shard` (template parameters of the ops agent).
 - **Endpoint behaviour** from the Cons above: how often AWS calls `GET`,
   what it does while the status is `InProgress`, the timeout of a call,
   whether it limits `desiredCapacity`.
@@ -248,9 +254,9 @@ Numbers and checks that this ADR does not have yet:
   only the latest events of a service, so a cooldown longer than that can miss
   the last change. The cooldown of the scaling policy in AWS is a second,
   separate cooldown.
-- **Refused `PATCH`.** When the executor refuses a change (maximum reached,
-  cooldown), what `PATCH` returns and what `GET` reports as `scalingStatus`.
-  Not checked: how Application Auto Scaling reacts to `Failed` and to an error
-  response.
+- **Refused `PATCH`.** When the executor refuses a change (maximum or minimum
+  reached, cooldown), `PATCH` returns the current `desiredCapacity` and the
+  reason. Not checked: what `GET` reports as `scalingStatus`, and how
+  Application Auto Scaling reacts to `Failed` and to an error response.
 - **Joined shards.** The coordinator has no endpoint that reports the shards
   that have joined the ring. `GET` needs one.

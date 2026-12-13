@@ -51,8 +51,6 @@ Resources:
         McpServiceArn: !GetAtt App.Outputs.McpServiceArn
         Issuer: !GetAtt Auth.Outputs.Issuer
         ClientId: !GetAtt Auth.Outputs.ClientId
-        BotClientId: !GetAtt Auth.Outputs.BotClientId
-        BotScope: !GetAtt Auth.Outputs.BotScope
 
   # Here and not in app.yaml: the gateway needs outputs of the app stack, so the app stack can not need the gateway.
   CoordinatorFromGateway:
@@ -73,6 +71,18 @@ Resources:
       FromPort: 8000
       ToPort: 8000
 
+  # The policy becomes an action of the p99 alarm in monitoring.yaml (add-autoscaling task 4.2).
+  Autoscaling:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: autoscaling.yaml
+      Parameters:
+        VpcId: !GetAtt Network.Outputs.VpcId
+        SubnetId: !GetAtt Network.Outputs.PrivateSubnetAId
+        ClusterName: !GetAtt App.Outputs.ClusterName
+        CoordinatorUrl: !GetAtt App.Outputs.CoordinatorUrl
+        CoordinatorSecurityGroupId: !GetAtt App.Outputs.CoordinatorSecurityGroupId
+
   Monitoring:
     Type: AWS::CloudFormation::Stack
     Properties:
@@ -83,7 +93,7 @@ Resources:
         UserPoolId: !GetAtt Auth.Outputs.UserPoolId
         ClientId: !GetAtt Auth.Outputs.ClientId
 
-  # Before the deploy, three SecureString parameters must exist (see ops-agent.yaml).
+  # Before the deploy, two SecureString parameters must exist (see ops-agent.yaml).
   OpsAgent:
     Type: AWS::CloudFormation::Stack
     Properties:
@@ -92,10 +102,7 @@ Resources:
         ClusterName: !GetAtt App.Outputs.ClusterName
         ModelId: !Ref ModelId
         ChatId: !Ref ChatId
-        TokenUrl: !GetAtt Auth.Outputs.TokenUrl
-        BotClientId: !GetAtt Auth.Outputs.BotClientId
-        BotScope: !GetAtt Auth.Outputs.BotScope
-        GatewayUrl: !GetAtt Gateway.Outputs.ApiUrl
+        ExecutorFunctionArn: !GetAtt Autoscaling.Outputs.ExecutorFunctionArn
 
 Outputs:
   AlarmTopicArn:
@@ -120,9 +127,5 @@ Outputs:
     Value: !GetAtt Auth.Outputs.LoginUrl
   TokenUrl:
     Value: !GetAtt Auth.Outputs.TokenUrl
-  BotClientId:
-    Value: !GetAtt Auth.Outputs.BotClientId
-  BotScope:
-    Value: !GetAtt Auth.Outputs.BotScope
   TelegramWebhookUrl:
     Value: !GetAtt OpsAgent.Outputs.WebhookUrl

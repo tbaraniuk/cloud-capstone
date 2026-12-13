@@ -240,8 +240,6 @@ curl -s -X POST <TokenUrl> -d grant_type=authorization_code -d client_id=<Client
 ```
 
 Send the `access_token` as `Authorization: Bearer <token>`. A code works once.
-The Telegram bot has its own client and a token with another scope, which only
-`/list-tables` accepts (`add-ops-agent`).
 
 ## Benchmark
 

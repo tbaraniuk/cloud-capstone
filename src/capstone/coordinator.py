@@ -4,7 +4,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -68,6 +68,14 @@ class ShardsResponse(BaseModel):
     shards: list[str]
 
 
+class JoinStatus(BaseModel):
+    """State of the join of a shard: idle (no move since the coordinator started), running,
+    done (the shard is in the ring) or failed (the ring did not change, `error` says why)."""
+
+    state: Literal["idle", "running", "done", "failed"]
+    error: str | None = None
+
+
 class Shard(BaseModel):
     leader: str
     followers: list[str]
@@ -103,6 +111,13 @@ tables = load_tables()
 shards = load_shards()  # name -> replicas; the ring has the names with `joined`
 ring = Ring([name for name, shard in shards.items() if shard.joined])
 lock = RWLock()  # record requests: shared; /join-shard: exclusive
+# /leave-shard: writes wait while the keys of the leaving shard move, reads continue
+write_gate = asyncio.Event()
+write_gate.set()
+migration = asyncio.Lock()  # one migration at a time, a join or a leave
+# /join-shard: writes wait while the keys move to the new shard, reads continue (ADR-0018)
+join_states: dict[str, JoinStatus] = {}  # shard name -> the join that failed last
+join_tasks: dict[str, asyncio.Task] = {}  # a reference, so a task is not collected while it runs
 METRIC_DIMENSIONS = {"role": "coordinator", "shard": "-"}  # a dimension value can not be empty
 cache = ReadCache(
     float(os.environ.get("CACHE_TTL_SECONDS", "10")),  # 0 turns the cache off
@@ -173,13 +188,18 @@ def owner_of(body: RowKey) -> tuple[str, Shard]:
 
 async def call_leader(path: str, body: RowKey) -> None:
     """POST a write to the leader of the shard that owns its partition key."""
-    # held from the lookup to the answer, so the owner cannot change in between
-    async with lock.shared():
-        _, shard = owner_of(body)
-        try:
-            response = await shard_client.post(shard.leader + path, json=body.model_dump())
-        except httpx.TransportError:
-            raise HTTPException(503, f"leader {shard.leader} is unreachable")
+    while True:
+        await write_gate.wait()
+        # held from the lookup to the answer, so the owner cannot change in between
+        async with lock.shared():
+            if not write_gate.is_set():
+                continue  # a leave started after the wait: wait for it
+            _, shard = owner_of(body)
+            try:
+                response = await shard_client.post(shard.leader + path, json=body.model_dump())
+            except httpx.TransportError:
+                raise HTTPException(503, f"leader {shard.leader} is unreachable")
+            break
     if response.status_code in (409, 503, 504):  # not a leader, catching up, or not on two replicas
         raise HTTPException(503, response.text)
     response.raise_for_status()
@@ -279,10 +299,13 @@ async def send(client: httpx.AsyncClient, address: str, path: str, row: Row) -> 
 
 
 async def add_shard(name: str) -> None:
-    """Move the rows to the new shard and add it to the ring.
+    """Move the rows to the new shard and add it to the ring (ADR-0018).
 
-    The caller holds the exclusive lock. Rows are read from and written to
-    leaders only.
+    Writes wait at `write_gate` while the rows are copied, reads continue from the old ring:
+    the new shard is not in it, and the old shards keep all their rows until the switch. The ring
+    is switched under the exclusive lock (disk first, then memory). The old copies are deleted
+    after the gate is open: nothing points to them, and a failed delete is cleaned by step 0 of
+    the next join. The caller holds `migration`. Rows are read from and written to leaders only.
     """
     global ring
     joined = [n for n, shard in shards.items() if shard.joined]
@@ -290,27 +313,61 @@ async def add_shard(name: str) -> None:
     moved: list[tuple[str, Row]] = []  # (old owner, row)
 
     async with traced_client(timeout=shard_client.timeout) as client:
-        if joined:
-            # 0. delete leftovers of earlier failed migrations
-            for shard in joined + [name]:
-                async for row in scan(client, shards[shard].leader):
-                    if ring.lookup(row.table, row.partition_key) != shard:
-                        await send(client, shards[shard].leader, "/delete", row)
-            # 1. copy
-            for shard in joined:
-                async for row in scan(client, shards[shard].leader):
-                    if new_ring.lookup(row.table, row.partition_key) == name:
-                        await send(client, shards[name].leader, "/put", row)
-                        moved.append((shard, row))
+        write_gate.clear()
+        try:
+            async with lock.exclusive():
+                pass  # the writes that were in flight are done
+            if joined:
+                # 0. delete leftovers of earlier failed migrations
+                for shard in joined + [name]:
+                    async for row in scan(client, shards[shard].leader):
+                        if ring.lookup(row.table, row.partition_key) != shard:
+                            await send(client, shards[shard].leader, "/delete", row)
+                # 1. copy
+                for shard in joined:
+                    async for row in scan(client, shards[shard].leader):
+                        if new_ring.lookup(row.table, row.partition_key) == name:
+                            await send(client, shards[name].leader, "/put", row)
+                            moved.append((shard, row))
 
-        # 2. switch: disk first, then memory
-        save_shards(shards | {name: shards[name].model_copy(update={"joined": True})})
-        shards[name].joined = True
-        ring = new_ring
+            # 2. switch: disk first, then memory
+            async with lock.exclusive():
+                save_shards(shards | {name: shards[name].model_copy(update={"joined": True})})
+                shards[name].joined = True
+                ring = new_ring
+        finally:
+            write_gate.set()
 
         # 3. delete the old copies
         for shard, row in moved:
             await send(client, shards[shard].leader, "/delete", row)
+
+
+async def remove_shard(name: str) -> None:
+    """Move the rows of the shard to the other shards and take it out of the ring.
+
+    Reads continue during the copy, from the old ring. Writes wait at `write_gate`, so no row
+    changes while it is copied. The ring is switched under the exclusive lock (disk first, then
+    memory). The old rows stay: the shard stops, and a join deletes leftovers (step 0 of `add_shard`).
+    The caller holds `migration`.
+    """
+    global ring
+    new_ring = Ring([n for n, shard in shards.items() if shard.joined and n != name])
+    write_gate.clear()
+    try:
+        async with lock.exclusive():
+            pass  # the writes that were in flight are done
+        async with traced_client(timeout=shard_client.timeout) as client:
+            async for row in scan(client, shards[name].leader):
+                owner = new_ring.lookup(row.table, row.partition_key)
+                assert owner is not None  # the last shard can not leave, so the ring is not empty
+                await send(client, shards[owner].leader, "/put", row)
+        async with lock.exclusive():
+            save_shards(shards | {name: shards[name].model_copy(update={"joined": False})})
+            shards[name].joined = False
+            ring = new_ring
+    finally:
+        write_gate.set()
 
 
 @asynccontextmanager
@@ -419,16 +476,62 @@ async def get_shards() -> ShardsResponse:
     return ShardsResponse(shards=sorted(name for name, shard in shards.items() if shard.joined))
 
 
+def join_status(name: str) -> JoinStatus:
+    """Done when the shard is in the ring and the task has ended, with the old copies deleted."""
+    if name in join_tasks:
+        return JoinStatus(state="running")
+    if shards[name].joined:
+        return JoinStatus(state="done")
+    return join_states.get(name, JoinStatus(state="idle"))
+
+
+async def run_join(name: str) -> None:
+    """The background task of a join. Its state is in `join_states`."""
+    try:
+        async with migration:
+            if not shards[name].joined:
+                await add_shard(name)
+                logger.info(Event.SHARD_JOINED, extra={"details": {"shard": name}})
+    except Exception as error:  # noqa: BLE001 - a background task must record any failure
+        # after the switch the status is "done" anyway: only old copies stay
+        join_states[name] = JoinStatus(state="failed", error=repr(error))
+        logger.error(Event.JOIN_FAILED, extra={"details": {"shard": name, "error": repr(error)}})
+    else:
+        join_states.pop(name, None)
+    finally:
+        join_tasks.pop(name, None)
+
+
 @app.post("/join-shard")
-async def join_shard(request: JoinShardRequest) -> Empty:
-    """Migrate the rows to a reported shard and add it to the ring."""
+async def join_shard(request: JoinShardRequest) -> JoinStatus:
+    """Start the move of the rows to a reported shard. It answers at once: see `/join-status`."""
     if request.name not in shards:
         raise HTTPException(404, "the shard has not reported yet")
-    async with lock.exclusive():
-        if not shards[request.name].joined:
+    if not shards[request.name].joined and request.name not in join_tasks:
+        join_states.pop(request.name, None)
+        join_tasks[request.name] = asyncio.create_task(run_join(request.name))
+    return join_status(request.name)
+
+
+@app.get("/join-status/{name}")
+async def get_join_status(name: str) -> JoinStatus:
+    if name not in shards:
+        raise HTTPException(404, "the shard has not reported yet")
+    return join_status(name)
+
+
+@app.post("/leave-shard")
+async def leave_shard(request: JoinShardRequest) -> Empty:
+    """Move the rows of a shard to the others and take it out of the ring. The caller then stops it."""
+    if request.name not in shards:
+        raise HTTPException(404, "unknown shard")
+    async with migration:
+        if shards[request.name].joined:
+            if sum(shard.joined for shard in shards.values()) < 2:
+                raise HTTPException(409, "the last shard can not leave")
             try:
-                await add_shard(request.name)
+                await remove_shard(request.name)
             except httpx.HTTPError as error:
                 raise HTTPException(503, f"migration failed: {error!r}")
-            logger.info(Event.SHARD_JOINED, extra={"details": {"shard": request.name}})
+            logger.info(Event.SHARD_LEFT, extra={"details": {"shard": request.name}})
     return Empty()

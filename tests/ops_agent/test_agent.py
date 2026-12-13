@@ -1,121 +1,158 @@
 import json
+from datetime import UTC, datetime
 
-import pytest
+from test_telegram import CHAT, FakeTelegram
 
-from capstone.ops_agent import agent, history
+from capstone.ops_agent import agent
 
-
-def call(name, **input):
-    return {
-        "role": "assistant",
-        "content": [{"toolUse": {"toolUseId": "u", "name": name, "input": input}}],
-    }
-
-
-class FakeModel:
-    """Returns the scripted replies one by one and remembers what it was asked."""
-
-    def __init__(self, *replies):
-        self.replies, self.asked = list(replies), []
-
-    def __call__(self, messages):
-        self.asked.append(list(messages))
-        reply = self.replies.pop(0)
-        if isinstance(reply, Exception):
-            raise reply
-        return reply
-
-
-@pytest.fixture
-def store(tmp_path):
-    return history.LocalStore(tmp_path / "history.json")
-
-
-@pytest.fixture
-def trace(tmp_path):
-    return agent.Trace(history.LocalStore(tmp_path / "trace.json"))
-
-
-TOOLS = {
-    "get_metrics": lambda metric, minutes: {"p99": 0.9},
-    "get_shard_state": lambda: {"shards": 2},
+NOW = datetime(2026, 1, 1, 14, 15, tzinfo=UTC)
+STATE = {
+    "shards": {"shard-1": {"desired": 3, "running": 3}, "shard-2": {"desired": 3, "running": 3}},
+    "last_add": "2026-01-01T13:00:00+00:00",
+    "scaling_actions": [],
 }
 
 
-def test_finish_ends_the_run_and_saves_the_note(store, trace):
-    result = agent.tick(store, trace, FakeModel(call("finish", note="all fine")), TOOLS, 5)
-    assert result == {"end": "finish", "note": "all fine"}
-    assert store.read()["entries"][0]["text"] == "all fine"
-
-
-def test_propose_action_ends_the_run_with_the_action(store, trace):
-    model = FakeModel(call("propose_action", action="add_shard", reasoning="p99 0.9"))
-    result = agent.tick(store, trace, model, TOOLS, 5)
-    assert result == {"end": "propose_action", "action": "add_shard", "reasoning": "p99 0.9"}
-    assert store.read()["entries"] == []  # saved with the token by the next state
-
-
-def test_ask_user_ends_the_run_with_the_question(store, trace):
-    result = agent.tick(store, trace, FakeModel(call("ask_user", question="why?")), TOOLS, 5)
-    assert result == {"end": "ask_user", "question": "why?"}
-
-
-def test_cap_ends_the_run_with_no_proposal(store, trace):
-    model = FakeModel(*[call("get_shard_state")] * 3)
-    result = agent.tick(store, trace, model, TOOLS, 3)
-    assert result == {"end": "cap"}
-    assert trace.events[-1]["kind"] == "end" and trace.events[-1]["tool"] == "cap"
-
-
-def test_trace_holds_both_tool_calls_with_their_results(store, trace):
-    model = FakeModel(
-        call("get_metrics", metric="p99", minutes=5),
-        call("get_shard_state"),
-        call("finish", note="ok"),
+def snapshot(now):
+    return agent.build_snapshot(
+        now,
+        lambda **a: {a["metric"]: [["T1", 1.0]]} if "shard" not in a else {f"s{a['shard']}": []},
+        lambda: STATE,
+        lambda: [{"name": "p99", "state": "OK", "threshold": 500.0}],
+        ["1", "2"],
+        2,
+        3,
+        300,
     )
-    agent.tick(store, trace, model, TOOLS, 5)
-    saved = json.loads(trace.store.path.read_text())
-    tools = [(e["name"], e["result"]) for e in saved if e["kind"] == "tool"]
-    assert tools == [("get_metrics", {"p99": 0.9}), ("get_shard_state", {"shards": 2})]
-    assert [e["kind"] for e in saved].count("model") == 3
-    assert saved[-1]["kind"] == "end"
 
 
-def test_tool_result_goes_back_to_the_model(store, trace):
-    model = FakeModel(call("get_shard_state"), call("finish", note="ok"))
-    agent.tick(store, trace, model, TOOLS, 5)
-    last = model.asked[1][-1]["content"][0]["toolResult"]
-    assert last["content"] == [{"json": {"shards": 2}}]
+def verdict(**changes):
+    return {
+        "status": "ok",
+        "summary": "Fine.",
+        "reasoning": "p99 140 ms.",
+        "action": "none",
+    } | changes
 
 
-@pytest.mark.parametrize("kind", ["proposal", "question"])
-def test_tick_with_something_waiting_does_not_call_the_model(store, trace, kind):
-    history.save_waiting(store, kind, {}, "T", "E")
-    model = FakeModel()  # would fail on any call
-    assert agent.tick(store, trace, model, TOOLS, 5) == {"end": "waiting"}
-    assert model.asked == []
+def go(model, **kwargs):
+    tg = FakeTelegram()
+    tg.silent = []
+    send = tg.send
+    tg.send = lambda chat, text, buttons=None, silent=False: (
+        send(chat, text, buttons),
+        tg.silent.append(silent),
+    )
+    result = agent.run(snapshot, model, tg, CHAT, NOW, **kwargs)
+    return result, tg
 
 
-def test_message_while_something_waits_is_added_and_is_not_an_answer(store, trace):
-    history.save_waiting(store, "question", {"question": "why?"}, "T", "E")
-    model = FakeModel()
-    agent.tick(store, trace, model, TOOLS, 5, message="skip the maximum")
-    entries = store.read()["entries"]
-    assert [e["type"] for e in entries] == ["question", "message"]
-    assert entries[0]["status"] == "waiting" and "answer" not in entries[0]
-    assert model.asked == []
+def test_snapshot_has_times_alarm_thresholds_shards_and_limits():
+    s = snapshot(NOW)
+    assert s["time"] == NOW.isoformat() and s["metrics"]["p99"]["p99"] == [["T1", 1.0]]
+    assert s["alarms"][0]["threshold"] == 500.0
+    assert s["limits"] == {
+        "running": 2,
+        "minimum": 2,
+        "maximum": 3,
+        "cooldown_seconds": 300,
+        "last_add": "2026-01-01T13:00:00+00:00",
+    }
 
 
-def test_message_is_given_to_the_model_when_nothing_waits(store, trace):
-    model = FakeModel(call("finish", note="no"))
-    agent.tick(store, trace, model, TOOLS, 5, message="add a shard")
-    assert model.asked[0][0]["content"] == [{"text": "add a shard"}]
-    assert store.read()["entries"][0]["text"] == "add a shard"
+def test_quiet_run_is_silent():
+    _, tg = go(lambda text: verdict())
+    assert tg.sent[0][1].startswith("14:15 UTC · ok\nFine.") and tg.silent == [True]
 
 
-def test_model_error_gives_no_proposal_and_an_error_in_the_trace(store, trace):
-    result = agent.tick(store, trace, FakeModel(RuntimeError("not enabled")), TOOLS, 5)
-    assert result == {"end": "error"}
-    assert store.read()["entries"] == []
-    saved = json.loads(trace.store.path.read_text())
-    assert saved[-1]["kind"] == "error" and "not enabled" in saved[-1]["error"]
+def test_bad_run_has_a_notification_and_the_reasoning():
+    _, tg = go(lambda text: verdict(status="critical", reasoning="p99 900 ms"))
+    assert "p99 900 ms" in tg.sent[0][1] and tg.silent == [False]
+
+
+def test_proposal_has_the_approve_button_with_action_and_time():
+    result, tg = go(lambda text: verdict(status="warning", action="add_shard"))
+    ((label, data),) = tg.sent[0][2]
+    assert label == "Approve" and result["action"] == "add_shard"
+    assert data == f"a:add_shard:{int(NOW.timestamp()) + agent.BUTTON_SECONDS}"
+    assert "Proposal: add_shard" in tg.sent[0][1] and tg.silent == [False]
+
+
+def test_action_outside_the_enum_makes_no_proposal():
+    result, tg = go(lambda text: verdict(action="rebalance"))
+    assert result is None and "wrong answer" in tg.sent[0][1] and tg.sent[0][2] is None
+
+
+def test_model_error_gives_a_message_and_no_proposal():
+    def broken(text):
+        raise RuntimeError("throttled")
+
+    result, tg = go(broken)
+    assert result is None and "not available" in tg.sent[0][1] and tg.silent == [False]
+
+
+def test_message_and_replied_text_are_in_the_prompt():
+    seen = []
+    go(lambda text: seen.append(text) or verdict(), message="why?", reply_to="14:22 UTC · warning")
+    assert "Message of the user:\nwhy?" in seen[0] and "14:22 UTC · warning" in seen[0]
+    json.loads(seen[0].split("Snapshot:\n")[1].split("\n\n")[0])  # the snapshot is JSON
+
+
+def test_telegram_down_does_not_lose_the_run():
+    class Down(FakeTelegram):
+        def send(self, *args, **kwargs):
+            raise OSError("down")
+
+    assert agent.run(snapshot, lambda t: verdict(), Down(), CHAT, NOW) == verdict()
+
+
+def test_long_reasoning_is_cut_and_the_action_line_stays():
+    _, tg = go(lambda text: verdict(action="add_shard", reasoning="x" * 6000))
+    assert len(tg.sent[0][1]) <= 4096 and tg.sent[0][1].endswith("Proposal: add_shard")
+
+
+class FakeBedrock:
+    """Keeps the arguments of `converse`; answers with a text block and then the tool call."""
+
+    def converse(self, **kwargs):
+        self.asked = kwargs
+        content = [
+            {"text": "Let me look."},
+            {
+                "toolUse": {
+                    "toolUseId": "t1",
+                    "name": "report",
+                    "input": verdict(action="add_shard"),
+                }
+            },
+        ]
+        return {"output": {"message": {"role": "assistant", "content": content}}}
+
+
+def test_request_to_bedrock_matches_the_converse_schema_and_forces_the_report_tool():
+    from botocore.session import get_session
+    from botocore.validate import validate_parameters
+
+    client = FakeBedrock()
+    assert agent.bedrock_model(client, "model-id", "system")("prompt") == verdict(
+        action="add_shard"
+    )
+    shape = (
+        get_session().get_service_model("bedrock-runtime").operation_model("Converse").input_shape
+    )
+    validate_parameters(client.asked, shape)  # raises ParamValidationError on a wrong field
+    assert client.asked["toolConfig"]["toolChoice"] == {"tool": {"name": "report"}}
+    assert client.asked["modelId"] == "model-id"
+
+
+def test_remove_shard_is_a_proposal_with_the_button():
+    result, tg = go(lambda text: verdict(status="warning", action="remove_shard"))
+    ((_, data),) = tg.sent[0][2]
+    assert result["action"] == "remove_shard" and data.startswith("a:remove_shard:")
+    assert "Proposal: remove_shard" in tg.sent[0][1]
+
+
+def test_the_prompt_names_the_minimum_and_the_quiet_period():
+    prompt = agent.system_prompt(30, 200)
+    assert "remove_shard" in prompt and "30 minutes" in prompt and "200 ms" in prompt
+    assert "minimum" in prompt
