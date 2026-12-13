@@ -161,6 +161,30 @@ to the message of the question. Other text SHALL be a message of the user.
 - **WHEN** the user writes text that is not a reply to a question that waits
 - **THEN** a tick starts with the text as a message, and the question still waits
 
+### Requirement: Menu of the bot
+The bot SHALL have a menu with the buttons Shards, Metrics, Scaling actions and
+Tables, and a button SHALL only read. The webhook SHALL act on a button of the
+menu only for a `chat_id` in the allowlist. Tables SHALL call `POST
+/list-tables` on the gateway with a JWT that the bot gets from Cognito with its
+own app client (`client_credentials`). The scope of that client SHALL be
+accepted only by `/list-tables`.
+
+#### Scenario: Press Shards
+- **WHEN** the user presses Shards
+- **THEN** the chat gets the desired and running tasks of each shard and the last scaling actions
+
+#### Scenario: Press Tables
+- **WHEN** the user presses Tables
+- **THEN** the bot sends the JWT of its client to `/list-tables` and the chat gets the list of tables
+
+#### Scenario: Token of the bot on another route
+- **WHEN** the token of the bot is sent to a route other than `/list-tables`
+- **THEN** the gateway refuses it
+
+#### Scenario: Gateway is not reachable
+- **WHEN** Cognito or the gateway fails after the user presses Tables
+- **THEN** the chat gets a short message that the tables are not available and nothing else changes
+
 ### Requirement: Executor checks
 Before it waits for approval, and again before it runs the action, the executor
 SHALL check the action against the minimum and the maximum number of shards and

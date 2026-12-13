@@ -86,6 +86,29 @@ and the templates need on top of it.
     runs, so the token is not in a variable of the function. The secret of the webhook
     header is a second SecureString parameter. The Lambda functions that talk
     to Telegram are outside the VPC and reach it directly.
+- The menu: the command `/menu` sends the buttons Shards, Metrics, Scaling
+  actions and Tables. `callback_data` is `m:shards`, `m:metrics`, `m:actions`
+  or `m:tables`, and it passes the same `chat_id` check as the other buttons.
+  - Shards, Metrics and Scaling actions run the code of `get_shard_state` and
+    `get_metrics` in the webhook Lambda function, so its role gets the same
+    read-only rights as the role of the agent and no `ecs:UpdateService`.
+  - Tables calls `POST /list-tables` on the gateway of `add-remote-access`,
+    not the coordinator. The coordinator has one checked entry (the gateway)
+    for every reader, and a second direct path from the Lambda function would
+    be protected only by a security group and would not show in the logs of
+    the gateway.
+  - The bot has its own Cognito app client with `client_credentials`. The
+    function gets a token from the token endpoint of the Cognito domain with
+    the client id and the secret, keeps it in a variable of the module until it
+    expires (one hour), and sends it as `Authorization: Bearer`. The secret of
+    the client is a SecureString in SSM Parameter Store, read when the function
+    runs, as the token of the bot.
+  - A resource server in `auth.yaml` defines the scope of the bot. The gateway
+    accepts the new client in the audience. `/list-tables` accepts the scope of
+    the bot and `openid`, and every other route accepts only `openid`, so the
+    token of the bot can not reach `/create` or `/delete`.
+  - If Cognito or the gateway fails, the function sends a short message to the
+    chat and nothing else changes.
 
 ## Risks / Trade-offs
 
@@ -119,6 +142,9 @@ and the templates need on top of it.
   executor checks the action again whoever approved it.
 - [The token of the bot leaks] → whoever has it can write as the bot, but an
   approval still needs the secret header and an allowlisted `chat_id`.
+- [The secret of the bot client leaks] → whoever has it gets a token that only
+  `/list-tables` accepts, because the other routes need `openid`. Task 6.5
+  checks it.
 - [Telegram repeats a webhook, or a user presses an old button] → the id of the
   entry is compared with the waiting entry, and a repeated token is not an
   error.

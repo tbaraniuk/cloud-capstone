@@ -2,7 +2,7 @@
 
 - [x] 1.1 Check that `aws cloudformation package` rewrites `TemplateURL` inside `Fn::ForEach` to the S3 URL; verify the packaged template has it
 - [x] 1.2 Replace the six hand-written replica stacks in `iac/app.yaml` with `ShardIds` (`1,2,3`) and `Fn::ForEach`, pass `ShardIds` from `iac/root.yaml`, and add the desired-count parameter to `iac/replica.yaml` (1 for shards 1 and 2, 0 for shard 3); verify `cfn-lint` passes and the stack deploys with shards 1 and 2 running and the three services of shard 3 at 0 tasks
-- [ ] 1.3 Verify that setting the desired count of `shard-3-a`, `shard-3-b`, `shard-3-c` from 0 to 1 starts their tasks and the new shard joins the ring
+- [x] 1.3 Verify that setting the desired count of `shard-3-a`, `shard-3-b`, `shard-3-c` from 0 to 1 starts their tasks and the new shard joins the ring
 
 ## 2. Coordinator
 

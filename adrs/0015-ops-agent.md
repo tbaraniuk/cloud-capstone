@@ -28,6 +28,12 @@
   it to say that it fired.
 - **Lambda function:** our code that AWS runs on demand, with no server to
   manage.
+- **Cognito, JWT (JSON Web Token):** the AWS login service and the signed
+  token it gives. See [ADR-0016](0016-user-access.md).
+- **Scope:** a word inside a JWT that says what the holder may call. A route
+  of the gateway can accept only some scopes.
+- **`client_credentials`:** a Cognito login for a program, not a person. The
+  program sends its client id and secret and gets a JWT.
 
 ## Context
 
@@ -79,6 +85,12 @@ and what it may do.
   task token, and the function takes the token from the history file. A
   button of an old entry does nothing. The token of the bot is in SSM Parameter Store
   (SecureString), which costs nothing and has no rotation we need.
+- **Menu:** the bot has buttons Shards, Metrics, Scaling actions and Tables.
+  A button only reads. The first three read ECS and CloudWatch with the
+  rights of the webhook function. Tables calls `/list-tables` on the gateway
+  of [ADR-0016](0016-user-access.md) with a JWT of the bot's own Cognito
+  client (`client_credentials`). Its scope is accepted only by `/list-tables`.
+  The person is identified by the `chat_id` allowlist.
 - **Timeout:** every wait for a token has a timeout, a parameter of the
   template. If the user does not answer in time, the execution closes by
   itself and the entry in the history file is marked `expired`. The next tick
@@ -173,6 +185,10 @@ flowchart TD
   secret header and the allowlist of `chat_id` stop other callers, and the
   executor checks the action again whoever approved it. Whoever has the token
   of the bot can write as the bot, but can not approve without these two.
+- Cognito sees the bot, not the person. The gateway logs show that the bot read
+  the tables, and the `chat_id` of the person is only in the logs of the
+  webhook. A leaked client secret gives a token that `/list-tables` accepts and
+  every other route refuses.
 - Not checked: that the model we need is enabled in the region of the stack.
 
 ## Considered options
@@ -388,6 +404,44 @@ code continues.
   - A public webhook and a token of the bot must be protected.
   - The task token is too long for a button, so the button holds an id and the
     function looks up the token.
+
+### How the bot reads the tables
+
+1. The webhook function calls the coordinator directly.
+2. The bot logs in to Cognito as a program and calls the gateway.
+3. The person logs in to Cognito from Telegram.
+
+**Option 1: Directly to the coordinator**
+
+- Pros:
+  - No Cognito client and no token to cache.
+- Cons:
+  - The function must run in the VPC.
+  - The coordinator has a second entry, protected only by a security group. A
+    wrong rule opens it to the VPC.
+  - The gateway logs do not show these reads.
+
+**Option 2: The bot logs in as a program** (chosen)
+
+- Pros:
+  - Every reader of the data, MCP and the bot, goes through the gateway: one
+    check of the token, one set of logs.
+  - A scope limits the bot to `/list-tables`.
+  - The function stays outside the VPC.
+- Cons:
+  - Another Cognito client, a resource server, and a secret in SSM.
+  - The function keeps the token until it expires.
+  - Cognito sees the bot, not the person.
+
+**Option 3: The person logs in**
+
+- Pros:
+  - Cognito knows who asked.
+- Cons:
+  - Telegram has no browser login. A password typed in the chat stays in the
+    chat history.
+  - Tokens must be stored per `chat_id`, and Cognito login needs a redirect
+    page.
 
 ### What the model may do
 

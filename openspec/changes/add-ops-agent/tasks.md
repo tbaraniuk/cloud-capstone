@@ -1,6 +1,6 @@
 ## 1. Check the model
 
-- [ ] 1.1 Enable a Bedrock model in the region of the stack and call it once with the AWS CLI; verify the call returns an answer and write down the model ID
+- [x] 1.1 Enable a Bedrock model in the region of the stack and call it once with the AWS CLI; verify the call returns an answer and write down the model ID: `eu.anthropic.claude-haiku-4-5-20251001-v1:0`
 
 - [x] 1.2 Create the bot with BotFather, put its token in SSM Parameter Store as a SecureString, and find the `chat_id` of the user; verify with `getMe` that the token works
 - [ ] 1.3 Check with a call from the Lambda environment that a function outside the VPC reaches `api.telegram.org`
@@ -17,7 +17,7 @@
 
 ## 3. Executor
 
-- [ ] 3.1 Write the check of an action: minimum, maximum, cooldown, refusal of `remove_shard` and `rebalance`; verify with tests for each refusal and for an allowed `add_shard`
+- [x] 3.1 Write the check of an action: minimum, maximum, cooldown, refusal of `remove_shard` and `rebalance`; verify with tests for each refusal and for an allowed `add_shard`
 - [x] 3.2 Change `PATCH` from `add-autoscaling` to call the check; verify with tests that `PATCH` above the maximum and `PATCH` inside the cooldown are refused, and that a refusal does not leave the scalable target stuck
 - [x] 3.3 Add the executor entry for the agent: check, then run the exact action with `UpdateService`; verify with a test that a different action than the checked one is not run
 - [x] 3.4 Take the last scaling time from the ECS service events of the shard services and use it for the cooldown; verify with a test that an add by the agent and an add by `PATCH` count in the same cooldown, and that the behaviour when the event is no longer listed is written down
@@ -37,3 +37,11 @@
 - [ ] 5.5 Measure the number of model calls and the tokens of a quiet tick and of a bad tick; write the numbers down
 - [ ] 5.6 Call the webhook with a wrong secret header and from another `chat_id`, press a button of an old entry, and press Approve twice; verify that nothing changes in the first three cases and that the second press ends with no error
 - [ ] 5.7 Set a short timeout and leave a proposal and a question unanswered; verify the execution closes, the history file marks the entry `expired`, and the next tick calls the model
+
+## 6. Menu of the bot
+
+- [x] 6.1 Write the menu: `/menu` with the buttons Shards, Metrics, Scaling actions and Tables, and the handlers of the first three that run `get_shard_state` and `get_metrics`; verify with tests that use a fake Telegram and fake tools: each button gives its text, and a button from a `chat_id` outside the allowlist does nothing
+- [x] 6.2 Write the client of the gateway: the token from the Cognito token endpoint with `client_credentials`, kept until it expires, and the call of `POST /list-tables`; verify with tests that use a fake HTTP: the token is reused, a new one is taken after it expires, and a 401 or an unreachable gateway gives a short message to the chat
+- [x] 6.3 Add to `iac/auth.yaml` the resource server with the scope and the app client with a secret and `client_credentials`; change `iac/gateway.yaml`: the new client in the audience, `/list-tables` accepts the scope of the bot and `openid`, every other route only `openid`; verify `cfn-lint` passes
+- [x] 6.4 Add to `iac/ops-agent.yaml` the SecureString parameter of the client secret, the right to read it, the read-only rights on ECS, CloudWatch and Application Auto Scaling for the webhook Lambda function (no `ecs:UpdateService`), and the variables with the token URL, the gateway URL and the client id; verify `cfn-lint` passes
+- [ ] 6.5 Verify on the deployed stack: each button gives values that match the dashboard, Tables matches `list_tables` of the MCP server, the token of the bot on `/create` is refused by the gateway, and the menu from another `chat_id` does nothing
