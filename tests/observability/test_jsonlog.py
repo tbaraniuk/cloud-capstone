@@ -25,7 +25,7 @@ from capstone.observability.jsonlog import (
 )
 from capstone.replication.followers import Followers
 
-ROOT = Path(__file__).parent.parent
+ROOT = Path(__file__).parents[2]
 TOP = ["timestamp", "level", "event", "details"]
 
 

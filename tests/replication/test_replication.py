@@ -5,7 +5,7 @@ import time
 
 import httpx
 import pytest
-from conftest import ShardProcesses
+from conftest import ShardProcesses, wait_for
 from fastapi.testclient import TestClient
 
 from capstone import shard
@@ -26,13 +26,6 @@ def post(url, path, body):
 
 def put(url, value="A", key=KEY):
     return post(url, "/put", key | {"record": {"v": value}})
-
-
-def wait_for(condition, seconds=5):
-    deadline = time.monotonic() + seconds
-    while not condition():
-        assert time.monotonic() < deadline, "condition not met"
-        time.sleep(0.05)
 
 
 def put_when_followers_joined(leader):
