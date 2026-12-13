@@ -1,6 +1,8 @@
 # Public entrance (add-remote-access): an API Gateway HTTP API that checks the
 # JWT of the Cognito pool (auth.yaml) and forwards the record and table routes
 # to the coordinator and, on /mcp, to the MCP server through a VPC link V2 and Cloud Map.
+# A route accepts a token only with one of its scopes: openid (a person), and on /list-tables
+# also the scope of the bot. The bot client is in the audience so its token is accepted at all.
 # There is no default route, so every other path (/register-shard, /join-shard,
 # the health endpoints) is answered 404 by the gateway.
 
@@ -22,6 +24,12 @@ Parameters:
   ClientId:
     Type: String
     Description: ClientId output of auth.yaml
+  BotClientId:
+    Type: String
+    Description: BotClientId output of auth.yaml
+  BotScope:
+    Type: String
+    Description: BotScope output of auth.yaml. Only /list-tables accepts it.
 
 Resources:
   # The coordinator security group must accept this group on port 8080.
@@ -53,7 +61,7 @@ Resources:
       IdentitySource: [$request.header.Authorization]
       JwtConfiguration:
         Issuer: !Ref Issuer
-        Audience: [!Ref ClientId]
+        Audience: [!Ref ClientId, !Ref BotClientId]
 
   Coordinator:
     Type: AWS::ApiGatewayV2::Integration
@@ -79,26 +87,26 @@ Resources:
 
   McpRoute:
     Type: AWS::ApiGatewayV2::Route
-    Properties: {ApiId: !Ref Api, RouteKey: "POST /mcp", AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, Target: !Sub "integrations/${Mcp}"}
+    Properties: {ApiId: !Ref Api, RouteKey: "POST /mcp", AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, AuthorizationScopes: [openid], Target: !Sub "integrations/${Mcp}"}
 
   CreateRoute:
     Type: AWS::ApiGatewayV2::Route
-    Properties: {ApiId: !Ref Api, RouteKey: "POST /create", AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, Target: !Sub "integrations/${Coordinator}"}
+    Properties: {ApiId: !Ref Api, RouteKey: "POST /create", AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, AuthorizationScopes: [openid], Target: !Sub "integrations/${Coordinator}"}
   ReadRoute:
     Type: AWS::ApiGatewayV2::Route
-    Properties: {ApiId: !Ref Api, RouteKey: "POST /read", AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, Target: !Sub "integrations/${Coordinator}"}
+    Properties: {ApiId: !Ref Api, RouteKey: "POST /read", AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, AuthorizationScopes: [openid], Target: !Sub "integrations/${Coordinator}"}
   ExistsRoute:
     Type: AWS::ApiGatewayV2::Route
-    Properties: {ApiId: !Ref Api, RouteKey: "POST /exists", AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, Target: !Sub "integrations/${Coordinator}"}
+    Properties: {ApiId: !Ref Api, RouteKey: "POST /exists", AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, AuthorizationScopes: [openid], Target: !Sub "integrations/${Coordinator}"}
   DeleteRoute:
     Type: AWS::ApiGatewayV2::Route
-    Properties: {ApiId: !Ref Api, RouteKey: "POST /delete", AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, Target: !Sub "integrations/${Coordinator}"}
+    Properties: {ApiId: !Ref Api, RouteKey: "POST /delete", AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, AuthorizationScopes: [openid], Target: !Sub "integrations/${Coordinator}"}
   CreateTableRoute:
     Type: AWS::ApiGatewayV2::Route
-    Properties: {ApiId: !Ref Api, RouteKey: "POST /create-table", AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, Target: !Sub "integrations/${Coordinator}"}
+    Properties: {ApiId: !Ref Api, RouteKey: "POST /create-table", AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, AuthorizationScopes: [openid], Target: !Sub "integrations/${Coordinator}"}
   ListTablesRoute:
     Type: AWS::ApiGatewayV2::Route
-    Properties: {ApiId: !Ref Api, RouteKey: "POST /list-tables", AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, Target: !Sub "integrations/${Coordinator}"}
+    Properties: {ApiId: !Ref Api, RouteKey: "POST /list-tables", AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, AuthorizationScopes: [openid, !Ref BotScope], Target: !Sub "integrations/${Coordinator}"}
 
   Stage:
     Type: AWS::ApiGatewayV2::Stage

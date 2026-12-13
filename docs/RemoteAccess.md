@@ -97,7 +97,8 @@ MCP 2/2). ECR-репозиторій і бакет створені поза с�
    екземпляри на порту 8000.
 2. **Логін.** Створено користувача в пулі, паролю задано `admin-set-user-password
    --permanent`, токен отримано `initiate-auth` з `USER_PASSWORD_AUTH`. Взято
-   `IdToken`.
+   `IdToken`. Після `add-ops-agent` шлюз вимагає scope `openid`, і такий токен
+   не проходить: див. «Як перевірити самому».
 3. **Gateway без токена** `POST /read`: 401. З підробленим токеном: 401.
 4. **Не маршрутизовані шляхи** `/register-shard`, `/join-shard`, `/health` із
    дійсним токеном: 404. У логах координатора (`/capstone/app`, потік
@@ -126,7 +127,7 @@ MCP 2/2). ECR-репозиторій і бакет створені поза с�
 ```bash
 export AWS_REGION=eu-north-1
 out() { aws cloudformation describe-stacks --stack-name capstone --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
-API=$(out ApiUrl); POOL=$(out UserPoolId); CID=$(out ClientId)
+API=$(out ApiUrl); POOL=$(out UserPoolId); CID=$(out ClientId); TOKEN_URL=$(out TokenUrl)
 ```
 
 Користувач і токен. Пароль має відповідати політиці пулу (великі, малі літери,
@@ -136,7 +137,17 @@ API=$(out ApiUrl); POOL=$(out UserPoolId); CID=$(out ClientId)
 aws cloudformation describe-stacks --stack-name capstone --query 'Stacks[0].StackStatus'
 aws cognito-idp admin-create-user --user-pool-id "$POOL" --username me@example.com --message-action SUPPRESS
 aws cognito-idp admin-set-user-password --user-pool-id "$POOL" --username me@example.com --password '<ваш-пароль>' --permanent
-TOKEN=$(aws cognito-idp initiate-auth --auth-flow USER_PASSWORD_AUTH --client-id "$CID" --auth-parameters USERNAME=me@example.com,PASSWORD='<ваш-пароль>' --query AuthenticationResult.IdToken --output text)
+```
+
+Токен. Кожен маршрут вимагає scope `openid`, тому потрібен access-токен
+hosted login, а не `IdToken` і не токен `initiate-auth` (у ньому немає
+`openid`). Відкрийте `LoginUrl` у браузері й увійдіть. Браузер перейде на
+`http://localhost/callback?code=<code>`, сторінка не завантажиться, скопіюйте
+`<code>` з адресного рядка (код діє один раз):
+
+```bash
+echo "$(out LoginUrl)"
+TOKEN=$(curl -s -X POST "$TOKEN_URL" -d grant_type=authorization_code -d client_id="$CID" -d redirect_uri=http://localhost/callback -d code=<code> | jq -r .access_token)
 ```
 
 Без токена й з токеном:
@@ -183,7 +194,7 @@ aws logs filter-log-events --log-group-name /capstone/app --log-stream-name-pref
 ```
 
 Токен прострочується через годину, тоді запит знову дає 401, а новий токен
-отримується останньою командою `initiate-auth`.
+отримується повторним логіном і обміном коду.
 
 ## Обмеження
 

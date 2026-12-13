@@ -9,6 +9,13 @@ Parameters:
     Type: String
   ImageTag:
     Type: String
+  ModelId:
+    Type: String
+    Default: eu.anthropic.claude-haiku-4-5-20251001-v1:0
+    Description: Bedrock inference profile of the ops agent
+  ChatId:
+    Type: Number
+    Description: The only Telegram chat that the ops agent answers to
 
 Resources:
   Network:
@@ -44,6 +51,8 @@ Resources:
         McpServiceArn: !GetAtt App.Outputs.McpServiceArn
         Issuer: !GetAtt Auth.Outputs.Issuer
         ClientId: !GetAtt Auth.Outputs.ClientId
+        BotClientId: !GetAtt Auth.Outputs.BotClientId
+        BotScope: !GetAtt Auth.Outputs.BotScope
 
   # Here and not in app.yaml: the gateway needs outputs of the app stack, so the app stack can not need the gateway.
   CoordinatorFromGateway:
@@ -74,6 +83,20 @@ Resources:
         UserPoolId: !GetAtt Auth.Outputs.UserPoolId
         ClientId: !GetAtt Auth.Outputs.ClientId
 
+  # Before the deploy, three SecureString parameters must exist (see ops-agent.yaml).
+  OpsAgent:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ops-agent.yaml
+      Parameters:
+        ClusterName: !GetAtt App.Outputs.ClusterName
+        ModelId: !Ref ModelId
+        ChatId: !Ref ChatId
+        TokenUrl: !GetAtt Auth.Outputs.TokenUrl
+        BotClientId: !GetAtt Auth.Outputs.BotClientId
+        BotScope: !GetAtt Auth.Outputs.BotScope
+        GatewayUrl: !GetAtt Gateway.Outputs.ApiUrl
+
 Outputs:
   AlarmTopicArn:
     Value: !GetAtt Monitoring.Outputs.AlarmTopicArn
@@ -95,3 +118,11 @@ Outputs:
     Value: !GetAtt Auth.Outputs.ClientId
   LoginUrl:
     Value: !GetAtt Auth.Outputs.LoginUrl
+  TokenUrl:
+    Value: !GetAtt Auth.Outputs.TokenUrl
+  BotClientId:
+    Value: !GetAtt Auth.Outputs.BotClientId
+  BotScope:
+    Value: !GetAtt Auth.Outputs.BotScope
+  TelegramWebhookUrl:
+    Value: !GetAtt OpsAgent.Outputs.WebhookUrl

@@ -9,8 +9,8 @@
 # behind its own HTTP API), or with `aws stepfunctions send-task-success`.
 #
 # Before the deploy, two SecureString parameters of SSM Parameter Store must exist (CloudFormation
-# can not create them): the token of the bot and the secret that is given to Telegram with
-# `setWebhook` (`secret_token`). The webhook URL is in the outputs.
+# can not create them): the token of the bot, the secret that is given to Telegram with
+# `setWebhook` (`secret_token`), and the secret of the app client of the bot (menu button Tables). The webhook URL is in the outputs.
 #
 # Deploy with `aws cloudformation package`: it zips ../src (the package `capstone`).
 
@@ -54,6 +54,22 @@ Parameters:
     Type: String
     Default: /capstone/telegram-webhook-secret
     Description: SecureString parameter with the secret that Telegram sends in the header of every webhook call
+  BotSecretParameter:
+    Type: String
+    Default: /capstone/telegram-bot-client-secret
+    Description: SecureString parameter with the secret of the app client of the bot in auth.yaml (the Tables button)
+  TokenUrl:
+    Type: String
+    Description: Token endpoint of the Cognito domain, https://<domain>.auth.<region>.amazoncognito.com/oauth2/token
+  BotClientId:
+    Type: String
+    Description: Id of the app client of the bot in auth.yaml
+  BotScope:
+    Type: String
+    Description: Scope of the resource server in auth.yaml that only /list-tables accepts
+  GatewayUrl:
+    Type: String
+    Description: ApiUrl output of gateway.yaml
   ChatId:
     Type: Number
     Description: The only chat that the bot answers to and writes to
@@ -96,18 +112,20 @@ Resources:
                 Action: [ecs:DescribeServices]
                 Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service/${ClusterName}/*
               - Effect: Allow
+                Action: [ecs:ListServices]
+                Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:cluster/${ClusterName}
+              - Effect: Allow
                 Action: [application-autoscaling:DescribeScalingActivities]
                 Resource: "*"
               - Effect: Allow
                 Action: [s3:GetObject, s3:PutObject]
                 Resource: !Sub ${Bucket.Arn}/*
 
-  # The handler is written with the real tools (task 2.5).
   TickFunction:
     Type: AWS::Lambda::Function
     Properties:
       Runtime: python3.14
-      Handler: capstone.agent.tick_handler
+      Handler: capstone.ops_agent.agent.tick_handler
       Code: ../src
       Role: !GetAtt AgentRole.Arn
       Timeout: 120
@@ -147,7 +165,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       Runtime: python3.14
-      Handler: capstone.agent.history_handler
+      Handler: capstone.ops_agent.agent.history_handler
       Code: ../src
       Role: !GetAtt HistoryRole.Arn
       Timeout: 15
@@ -408,6 +426,20 @@ Resources:
                 Resource:
                   - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TokenParameter}
                   - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${WebhookSecretParameter}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${BotSecretParameter}
+              # The menu buttons read, like the agent. No ecs:UpdateService.
+              - Effect: Allow
+                Action: [cloudwatch:GetMetricData]
+                Resource: "*"
+              - Effect: Allow
+                Action: [ecs:DescribeServices]
+                Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service/${ClusterName}/*
+              - Effect: Allow
+                Action: [ecs:ListServices]
+                Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:cluster/${ClusterName}
+              - Effect: Allow
+                Action: [application-autoscaling:DescribeScalingActivities]
+                Resource: "*"
               - Effect: Allow
                 Action: states:StartExecution
                 Resource: !Ref StateMachine
@@ -420,10 +452,10 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       Runtime: python3.14
-      Handler: capstone.telegram.webhook_handler
+      Handler: capstone.ops_agent.telegram.webhook_handler
       Code: ../src
       Role: !GetAtt WebhookRole.Arn
-      Timeout: 15
+      Timeout: 30
       Environment:
         Variables:
           BUCKET: !Ref Bucket
@@ -431,6 +463,13 @@ Resources:
           SECRET_PARAM: !Ref WebhookSecretParameter
           ALLOWED_CHAT_IDS: !Ref ChatId
           STATE_MACHINE_ARN: !Ref StateMachine
+          CLUSTER: !Ref ClusterName
+          SHARD_IDS: !Ref ShardIds
+          CLIENT_SECRET_PARAM: !Ref BotSecretParameter
+          TOKEN_URL: !Ref TokenUrl
+          BOT_CLIENT_ID: !Ref BotClientId
+          BOT_SCOPE: !Ref BotScope
+          GATEWAY_URL: !Ref GatewayUrl
 
   # The only route is POST /telegram, so every other path is answered 404 by the gateway.
   # The function itself checks the secret header and the chat.
