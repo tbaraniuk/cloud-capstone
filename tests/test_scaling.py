@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -148,3 +149,87 @@ def test_telegram_down_keeps_the_change():
     ecs = FakeEcs(counts("1", "2"))
     result, _, _ = invoke(ecs, "add_shard", send=down)
     assert result["ok"] is True and len(ecs.updates) == 3
+
+
+def sns(alarm, state="ALARM"):
+    """The event of SNS with the message of a CloudWatch alarm."""
+    message = {"AlarmName": alarm, "NewStateValue": state}
+    return {"Records": [{"Sns": {"Message": json.dumps(message)}}]}
+
+
+def invoke_sns(ecs, alarm, state="ALARM"):
+    chat, left = [], []
+    result = scaling.executor_handler(
+        sns(alarm, state),
+        None,
+        ecs,
+        NOW,
+        left.append,
+        lambda chat_id, text: chat.append((chat_id, text)),
+    )
+    return result, chat, left
+
+
+@pytest.fixture
+def notify_chat(monkeypatch):
+    monkeypatch.setenv("NOTIFY_CHAT_ID", "42")
+
+
+def test_p99_alarm_adds_a_shard_and_tells_the_notify_chat(notify_chat):
+    ecs = FakeEcs(counts("1", "2"))
+    result, chat, _ = invoke_sns(ecs, "capstone-coordinator-p99-latency")
+    assert result == {"ok": True, "action": "add_shard", "shard": "3", "running": 3}
+    assert sorted(ecs.updates) == ["shard-3-a", "shard-3-b", "shard-3-c"]
+    assert chat == [(42, "12:00 UTC\nShard 3 added. 3 of 3 shards run. Cooldown 300 s.")]
+
+
+def test_quiet_alarm_removes_a_shard(notify_chat):
+    ecs = FakeEcs(counts("1", "2", "3"))
+    result, chat, left = invoke_sns(ecs, "capstone-coordinator-p99-quiet")
+    assert result == {"ok": True, "action": "remove_shard", "shard": "3", "running": 2}
+    assert left == ["shard-3"] and chat[0][0] == 42
+
+
+@pytest.mark.parametrize(
+    ("alarm", "state"),
+    [
+        ("capstone-coordinator-p99-latency", "OK"),
+        ("capstone-coordinator-p99-quiet", "OK"),
+        ("capstone-node-down-coordinator", "ALARM"),
+    ],
+)
+def test_ok_and_other_alarms_are_ignored(notify_chat, alarm, state):
+    ecs = FakeEcs(counts("1", "2"))
+    result, chat, left = invoke_sns(ecs, alarm, state)
+    assert result["reason"] == "ignored"
+    assert ecs.updates == [] and chat == [] and left == []
+
+
+@pytest.mark.parametrize(
+    ("alarm", "running", "reason"),
+    [
+        ("capstone-coordinator-p99-latency", ("1", "2", "3"), "maximum number of shards"),
+        ("capstone-coordinator-p99-quiet", ("1", "2"), "minimum number of shards"),
+    ],
+)
+def test_alarm_at_the_limit_is_refused_and_told(notify_chat, alarm, running, reason):
+    ecs = FakeEcs(counts(*running))
+    result, chat, _ = invoke_sns(ecs, alarm)
+    assert result["reason"] == reason and ecs.updates == []
+    assert chat == [(42, f"12:00 UTC\nRefused: {reason}.")]
+
+
+def test_alarm_in_the_cooldown_is_refused(notify_chat):
+    ecs = FakeEcs(counts("1", "2"), started_ago(10, 2))
+    result, _, _ = invoke_sns(ecs, "capstone-coordinator-p99-latency")
+    assert result["reason"] == "cooldown" and ecs.updates == []
+
+
+def test_a_repeated_sns_message_adds_no_second_shard(notify_chat):
+    ecs = FakeEcs(counts("1"))
+    invoke_sns(ecs, "capstone-coordinator-p99-latency")
+    for service in ecs.updates:  # the start events that ECS writes after the update
+        ecs.started[service] = NOW - timedelta(seconds=2)
+    ecs.updates.clear()
+    result, _, _ = invoke_sns(ecs, "capstone-coordinator-p99-latency")
+    assert result["reason"] == "cooldown" and ecs.updates == []

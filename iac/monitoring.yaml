@@ -32,6 +32,14 @@ Parameters:
     Type: Number
     Default: 50
     Description: Replication lag of a shard, in log entries
+  QuietP99Ms:
+    # the same value as QuietP99Ms of ops-agent.yaml
+    Type: Number
+    Description: The p99 of the coordinator in ms that counts as low (not tuned by a measurement)
+  QuietMinutes:
+    # the same value as QuietMinutes of ops-agent.yaml
+    Type: Number
+    Description: One-minute periods in a row that the p99 must stay below QuietP99Ms before a shard is removed
   Periods:
     Type: Number
     Default: 3
@@ -90,6 +98,8 @@ Resources:
       AlarmActions: [!Ref AlarmTopic]
 
   # No requests means no latency data, which is not a failure.
+  # The state ALARM of this alarm adds a shard: the executor (autoscaling.yaml) subscribes to
+  # AlarmTopic and maps the alarm name to the action (ALARM_ACTIONS in scaling.py).
   CoordinatorLatencyAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -102,6 +112,27 @@ Resources:
       EvaluationPeriods: !Ref Periods
       Threshold: !Ref LatencyP99Threshold
       ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  # The state ALARM of this alarm removes a shard (ALARM_ACTIONS in scaling.py). DatapointsToAlarm
+  # equals EvaluationPeriods, so every minute of the window must have a p99 below the level.
+  # TreatMissingData notBreaching: a minute without requests has no p99, and "no data" is not
+  # "low", so it ends the quiet time. With `breaching` a crashed coordinator, which sends nothing,
+  # would remove a shard.
+  CoordinatorQuietAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: capstone-coordinator-p99-quiet
+      Namespace: Capstone
+      MetricName: Latency
+      Dimensions: [{Name: role, Value: coordinator}, {Name: shard, Value: "-"}]
+      ExtendedStatistic: p99
+      Period: 60
+      EvaluationPeriods: !Ref QuietMinutes
+      DatapointsToAlarm: !Ref QuietMinutes
+      Threshold: !Ref QuietP99Ms
+      ComparisonOperator: LessThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlarmTopic]
 

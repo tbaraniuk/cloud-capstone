@@ -16,7 +16,8 @@
   one given tool. The answer is JSON with a fixed shape.
 - **Executor:** the Lambda function of `scaling.py`, in the VPC. It reads the number of running shards itself, checks the maximum, the
   minimum and the cooldown, and adds or removes one shard. It is the only code
-  that changes the number of running shards.
+  that changes the number of running shards. The webhook (a button) and the
+  alarm topic (SNS) invoke it.
 - **EventBridge Scheduler:** the AWS service that starts something on a fixed
   schedule.
 - **SNS (Simple Notification Service):** the AWS service that takes a message
@@ -79,8 +80,10 @@ may do.
   whatever the model or the user said. When the message is a reply to a message
   of the agent, the text of that message goes into the prompt, so the model sees
   what the user answers.
-- **Executor:** one function. `WebhookFunction` invokes it directly with
-  `lambda:InvokeFunction`. The webhook sends an action, not a number: the
+- **Executor:** one function. Two callers invoke it: `WebhookFunction`
+  directly with `lambda:InvokeFunction`, and the alarm topic through SNS
+  ([ADR-0014](0014-autoscaling-mechanism.md)). The alarm path has no
+  `chat_id`, so the result goes to the chat of the agent (`ChatId`). The webhook sends an action, not a number: the
   executor reads the running shards at the moment it runs, so a late or
   repeated press is checked against the current state. It checks the maximum,
   the minimum (2) and the cooldown, and writes the result to the chat, so its
@@ -95,8 +98,8 @@ may do.
   path from the webhook to the coordinator was rejected: it is a second entry
   that only a security group protects, and the gateway logs do not show it.
 - **If the model is not available:** no proposal is made, and the chat gets a
-  message with a notification. Nothing adds a shard while the model is not
-  available, because only a proposal that the user approves changes the shards.
+  message with a notification. The alarms still add and remove shards, because
+  they do not use the model ([ADR-0014](0014-autoscaling-mechanism.md)).
 
 ## Who changes shards
 
@@ -104,6 +107,7 @@ may do.
 flowchart LR
     agent[Agent proposal] -->|Approve button| web[WebhookFunction]
     web -->|invoke| exec
+    alarm[p99 alarms] -->|SNS| exec
     exec["Executor<br/>maximum, minimum, cooldown"] -->|remove only: move the keys| coord[Coordinator]
     exec -->|UpdateService| ecs[ECS services of the shard]
 ```

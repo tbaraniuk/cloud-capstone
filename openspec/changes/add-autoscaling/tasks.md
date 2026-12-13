@@ -15,9 +15,11 @@
 ## 4. Template
 
 - [x] 4.1 Add `iac/autoscaling.yaml`: the executor function in the private subnet of the coordinator, its role and its security group (the coordinator security group accepts it on port 8080); verify `cfn-lint` passes
-- [ ] 4.2 Add the stack to `iac/root.yaml`. Deploy and verify the executor starts shard 3 and the shard joins the ring
+- [x] 4.1a Add the quiet alarm to `iac/monitoring.yaml`, the subscription and the permission for SNS to `iac/autoscaling.yaml`, and `QuietMinutes`, `QuietP99Ms` and the topic ARN to `iac/root.yaml`; verify `cfn-lint` passes
+- [x] 4.1b Make `executor_handler` read the SNS message of an alarm; verify with tests: ALARM adds, quiet ALARM removes, OK and other alarms are ignored, the maximum and the cooldown refuse, a repeated message adds no second shard
+- [ ] 4.2 Add the stack to `iac/root.yaml`. Deploy and verify the p99 alarm in ALARM makes the executor start shard 3 and the shard joins the ring (set the alarm state with `set-alarm-state` first, then with load)
 
 ## 5. Verify
 
-- [ ] 5.1 Drive the load until the agent proposes a shard, approve it; verify a third shard is created and joins the ring, and write down whether the p99 falls after the shard joined (the coordinator may be the limit, ADR-0014)
+- [ ] 5.1 Drive the load until the p99 alarm goes to ALARM; verify a third shard is created and joins the ring, and write down whether the p99 falls after the shard joined (the coordinator may be the limit, ADR-0014)
 - [ ] 5.2 Deploy while shard 3 runs; verify that its tasks stop and that this is written in ADR-0014 as a known drawback

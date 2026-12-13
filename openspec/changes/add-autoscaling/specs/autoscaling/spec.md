@@ -27,6 +27,43 @@ shard SHALL NOT change.
 - **WHEN** the executor is asked to add a shard that is already running
 - **THEN** nothing changes
 
+### Requirement: Scale out condition
+The alarm `capstone-coordinator-p99-latency` (the p99 of the coordinator above
+the threshold for 3 one-minute periods in a row) SHALL start `add_shard` of the
+executor when it goes to ALARM, through the SNS topic. The metric SHALL be the
+p99, not CPU. The executor SHALL check the maximum, the minimum and the cooldown
+as for any other caller, and SHALL write the result to the chat `ChatId`.
+
+#### Scenario: Alarm adds a shard
+- **WHEN** the p99 alarm goes to ALARM with two shards running and no change inside the cooldown
+- **THEN** the executor adds the third shard
+
+#### Scenario: Alarm at the maximum or in the cooldown
+- **WHEN** the p99 alarm goes to ALARM with the maximum number of shards running, or inside the cooldown
+- **THEN** nothing changes and the chat gets the reason
+
+#### Scenario: Alarm returns to OK
+- **WHEN** an alarm sends the state OK, or another alarm of the topic goes to ALARM
+- **THEN** the executor changes nothing
+
+#### Scenario: Repeated message
+- **WHEN** SNS delivers the same message twice
+- **THEN** the second one is refused by the cooldown and no second shard is added
+
+### Requirement: Scale in condition
+The alarm `capstone-coordinator-p99-quiet` (the p99 of the coordinator below
+`QuietP99Ms` in every one of `QuietMinutes` one-minute periods) SHALL start
+`remove_shard` of the executor when it goes to ALARM. A period without data
+SHALL NOT count as low (`notBreaching`).
+
+#### Scenario: Quiet period
+- **WHEN** the p99 stays below the level for N minutes with three shards running
+- **THEN** the executor removes the highest shard after the coordinator moved its keys
+
+#### Scenario: A gap in the requests
+- **WHEN** one minute of the N has no requests
+- **THEN** the alarm does not go to ALARM
+
 ### Requirement: New shard joins the ring
 A new shard SHALL join the ring in the same way as an existing one: its
 leader reports its followers to the coordinator and asks to join, and the

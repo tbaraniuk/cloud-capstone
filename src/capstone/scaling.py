@@ -56,6 +56,20 @@ def shard_state(ecs, cluster: str, shard_ids: list[str]) -> tuple[int, datetime 
 
 
 ACTIONS = ("add_shard", "remove_shard")
+# CloudWatch alarms (monitoring.yaml) that start an action when they go to ALARM.
+ALARM_ACTIONS = {
+    "capstone-coordinator-p99-latency": "add_shard",
+    "capstone-coordinator-p99-quiet": "remove_shard",
+}
+
+
+def alarm_action(event) -> str | None:
+    """The action of an SNS message of a CloudWatch alarm, or None if the message is to be ignored:
+    another alarm of the topic, or the state OK (the alarm went back, nothing to do)."""
+    alarm = json.loads(event["Records"][0]["Sns"]["Message"])
+    if alarm.get("NewStateValue") != "ALARM":
+        return None
+    return ALARM_ACTIONS.get(alarm.get("AlarmName"))
 
 
 def check(action: str, running: int, maximum: int, minimum: int, last_add, now, cooldown: int):
@@ -165,13 +179,21 @@ def telegram_send():
 
 
 def executor_handler(event, context, ecs=None, now=None, leave=coordinator_leave, send=None):
-    """The executor function. The webhook invokes it with `{"action", "chat_id"}` (an approved
-    button). The result goes to the chat."""
+    """The executor function. Two inputs: the webhook invokes it with `{"action", "chat_id"}` (an
+    approved button), and SNS with the message of an alarm (the chat is NOTIFY_CHAT_ID). The result
+    goes to the chat. An SNS message that asks for nothing is ignored. `check` is the same for both."""
+    if "Records" in event:
+        action = alarm_action(event)
+        if action is None:
+            return {"ok": False, "reason": "ignored"}
+        chat_id = int(os.environ["NOTIFY_CHAT_ID"])
+    else:
+        action, chat_id = event["action"], event["chat_id"]
     ecs = ecs or ecs_client()
     now = now or datetime.now(UTC)
-    result = execute(ecs, event["action"], now, leave)
+    result = execute(ecs, action, now, leave)
     try:
-        (send or telegram_send())(event["chat_id"], message(now, result))
+        (send or telegram_send())(chat_id, message(now, result))
     except Exception:
         logging.getLogger(__name__).exception("telegram send failed")
     return result

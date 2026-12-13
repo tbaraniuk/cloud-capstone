@@ -16,6 +16,15 @@ Parameters:
     Type: Number
     Default: 300
     Description: Seconds between two changes of the number of shards
+  QuietMinutes:
+    # one value for the quiet alarm (monitoring.yaml) and for the agent (ops-agent.yaml); not tuned by a measurement
+    Type: Number
+    Default: 30
+    Description: Minutes that the p99 must stay low before a shard is removed
+  QuietP99Ms:
+    Type: Number
+    Default: 200
+    Description: The p99 of the coordinator in ms that counts as low
   ImageRepository:
     Type: String
     Default: ghcr.io/tbaraniuk/cloud-capstone
@@ -86,7 +95,9 @@ Resources:
       FromPort: 8000
       ToPort: 8000
 
-  # The executor that changes the shards (ops agent).
+  # The executor that changes the shards: the alarms of monitoring.yaml (through the SNS topic) and the
+  # ops agent invoke it. The topic ARN goes this way only (monitoring does not need the executor),
+  # so the stacks have no cycle.
   Autoscaling:
     Type: AWS::CloudFormation::Stack
     Properties:
@@ -102,6 +113,8 @@ Resources:
         MaxCapacity:
           Fn::Length: !Ref ShardIds
         Cooldown: !Ref Cooldown
+        AlarmTopicArn: !GetAtt Monitoring.Outputs.AlarmTopicArn
+        ChatId: !Ref ChatId
 
   Monitoring:
     Type: AWS::CloudFormation::Stack
@@ -113,6 +126,8 @@ Resources:
         ApiId: !GetAtt Gateway.Outputs.ApiId
         UserPoolId: !GetAtt Auth.Outputs.UserPoolId
         ClientId: !GetAtt Auth.Outputs.ClientId
+        QuietMinutes: !Ref QuietMinutes
+        QuietP99Ms: !Ref QuietP99Ms
 
   # Before the deploy, two SecureString parameters must exist (see ops-agent.yaml).
   OpsAgent:
@@ -129,6 +144,8 @@ Resources:
         Cooldown: !Ref Cooldown
         ModelId: !Ref ModelId
         ChatId: !Ref ChatId
+        QuietMinutes: !Ref QuietMinutes
+        QuietP99Ms: !Ref QuietP99Ms
         ExecutorFunctionArn: !GetAtt Autoscaling.Outputs.ExecutorFunctionArn
 
 Outputs:

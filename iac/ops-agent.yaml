@@ -36,12 +36,12 @@ Parameters:
     Type: Number
     Description: Seconds between two changes of the number of shards
   QuietMinutes:
-    # not tuned by a measurement
+    # the same value as QuietMinutes of monitoring.yaml; not tuned by a measurement
     Type: Number
     Default: 30
     Description: Minutes that the p99 must stay low before the agent proposes to remove a shard
   QuietP99Ms:
-    # not tuned by a measurement
+    # the same value as QuietP99Ms of monitoring.yaml; not tuned by a measurement
     Type: Number
     Default: 200
     Description: The p99 of the coordinator in ms that counts as low

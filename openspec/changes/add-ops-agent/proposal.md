@@ -42,8 +42,9 @@ the cluster itself.
   agent (read-only plus Bedrock) and of the webhook (can invoke the executor,
   no right to change shards, no Bedrock).
 
-Out of scope: `rebalance`, a scaling policy of AWS (only an approved proposal
-changes the number of shards), the algorithm that moves the keys
+Out of scope: `rebalance`, a scaling policy of AWS (the alarms of
+`add-autoscaling` are the automatic path to the executor; the agent is the
+second path, with an approval), the algorithm that moves the keys
 ([ADR-0018](../../../adrs/0018-rebalancing.md)), a defence against text in the messages
 of the user beyond the executor checks.
 

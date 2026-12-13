@@ -8,7 +8,7 @@
   ([ADR-0015](0015-ops-agent.md)). It checks the maximum, the minimum and the
   cooldown.
 - **Application Auto Scaling:** the AWS service that watches an alarm and
-  changes the capacity of a resource by a policy.
+  changes the capacity of a resource by a policy. Not used, see the options.
 - **Scalable target:** a resource that Application Auto Scaling can scale. For
   our own resource it calls an HTTPS endpoint that we write.
 - **SigV4 (Signature Version 4):** the way AWS signs a request with IAM
@@ -29,44 +29,54 @@ must decide what makes the scaling decision and how a new shard is started.
 
 ## Decision
 
-**What decides: the ops agent.** Every run it reads the metrics, including the
-p99 of the coordinator, and may propose `add_shard` or `remove_shard`
-([ADR-0015](0015-ops-agent.md)). The user approves the proposal with a button.
+**What decides: two CloudWatch alarms.** `capstone-coordinator-p99-latency`
+(p99 of the coordinator above 500 ms for 3 minutes in a row,
+[ADR-0013](0013-slo.md)) adds a shard. `capstone-coordinator-p99-quiet` (p99
+below 200 ms for 30 minutes in a row) removes one. Both send a message to the
+SNS topic `capstone-alarms`, and the executor subscribes to it.
 
 **What changes the shards: the executor.** It is the one function that holds
 `ecs:UpdateService` for the shards. It checks the maximum (3), the minimum (2)
-and the cooldown at the press, whatever the model or the user said.
+and the cooldown, whatever started it: an alarm or the button of the ops agent
+([ADR-0015](0015-ops-agent.md)). The agent is a second, separate path: it
+proposes an action, and the user approves it.
 
-Nothing adds a shard without an approval. The p99 alarm
-`capstone-coordinator-p99-latency` (threshold 500 ms,
-[ADR-0013](0013-slo.md)) is an input of the agent, not a trigger.
+**Missing data.** The quiet alarm treats a minute without data as not
+breaching. A minute without requests has no p99, and "no data" is not "low".
+It also ends the quiet time. With `breaching`, a crashed coordinator, which
+sends nothing, would remove a shard. The cost: an idle cluster keeps its
+shards until requests with a low p99 arrive.
 
 ## How it works
 
-1. The agent runs on its schedule or when the user writes to the bot. It sees
-   the p99 above the threshold and proposes `add_shard`.
-2. The user presses Approve. The webhook invokes the executor with the action.
+1. The p99 of the coordinator stays above the threshold. The alarm goes from
+   OK to ALARM and sends a message to the SNS topic.
+2. SNS invokes the executor. It reads the alarm name and the new state.
+   The state ALARM of the p99 alarm means `add_shard`. The state OK, and any
+   other alarm of the topic, are ignored.
 3. The executor takes the next shard that has no running tasks and sets the
    desired count of its three ECS services from 0 to 1 (`UpdateService`).
 4. ECS starts the three tasks of the shard: `shard-N-a` (the leader),
    `shard-N-b` and `shard-N-c` (the followers).
 5. The new leader reports its followers to the coordinator and asks to join
    the ring, as it does today. The coordinator moves the keys.
-6. The executor writes the result to the chat.
+6. The executor writes the result to the chat of the ops agent.
+
+The quiet alarm follows the same path with `remove_shard`.
 
 ```mermaid
 sequenceDiagram
-    participant A as Agent
-    participant U as User
-    participant W as Webhook
+    participant A as p99 alarm
+    participant S as SNS topic
     participant X as Executor
     participant E as ECS
     participant L as New leader
     participant C as Coordinator
+    participant U as Chat
 
-    A->>U: proposal add_shard, Approve button
-    U->>W: Approve
-    W->>X: invoke with the action
+    A->>S: state ALARM
+    S->>X: invoke with the alarm message
+    X->>X: check: maximum, minimum, cooldown
     X->>E: UpdateService, desired count 0 to 1 (three services)
     X->>U: result in the chat
     E-->>L: start shard-N-a, -b, -c
@@ -118,7 +128,8 @@ update. The shards above the minimum have 0 there, so a deploy stops the
 shards that scaling added.
 
 Decision: accept it. A deploy during a high load is rare. If the p99 is still
-high, the agent proposes the shard again at its next run.
+high, the alarm is still in ALARM and does not fire again, so the agent proposes
+the shard at its next run.
 
 Other options:
 
@@ -143,32 +154,61 @@ Other options:
   continue ([ADR-0018](0018-rebalancing.md)). A shard is added when the p99
   is already high, so the p99 grows for the time of the migration. The damage
   is bounded by the maximum number of shards.
-- **No scaling without the model and the user.** While Bedrock or Telegram is
-  not available, or nobody presses the button, a spike adds no shard.
+- **An alarm action runs once.** It runs when the alarm goes from OK to
+  ALARM, and does not repeat while the alarm stays in ALARM. After a refusal
+  (cooldown) or an add that did not help, the second shard is added only
+  after the alarm goes back to OK and into ALARM again, or when the agent
+  proposes it and the user approves.
+- **A quiet alarm needs requests.** Because of `notBreaching`, the 30 minutes
+  must all have requests with a low p99. A gap resets them.
 
 ## Considered options for the mechanism
 
-1. The ops agent proposes, the user approves, the executor acts.
-2. Application Auto Scaling with a custom resource.
-3. The p99 alarm, SNS, and the executor.
+1. The p99 alarms, SNS, and the executor (chosen). The ops agent proposes and
+   the user approves as a separate path to the same executor.
+2. The ops agent proposes, the user approves, the executor acts (only path).
+3. Application Auto Scaling with a custom resource.
 
-### The ops agent proposes, the user approves, the executor acts (chosen)
+### The p99 alarms, SNS, and the executor (chosen)
+
+The alarms send messages to the existing SNS topic. The executor subscribes to
+it, maps the alarm name to `add_shard` or `remove_shard`, and runs the same
+check as for a button.
 
 **Pros**
+- A scale up and a scale down do not depend on a language model, on Telegram
+  or on a press, so a spike is answered when Bedrock is down. The metric is
+  p99, not CPU.
 - One path changes the shards: the executor checks the maximum, the minimum
-  and the cooldown in one place, for add and for remove.
-- The user sees the reasoning and the metrics before a shard starts. A
-  join blocks writes ([ADR-0018](0018-rebalancing.md)), so adding a shard at
-  a wrong moment costs a pause of writes.
-- The agent can answer `none` when the coordinator is the limit
-  (see Known drawbacks). A rule on the p99 alone adds shards that do not help.
-- Nothing to run besides the executor and the webhook that the ops agent
-  needs anyway.
+  and the cooldown in one place, for the alarm and for the button.
+- A repeated SNS message is refused by the cooldown, and the asynchronous
+  invoke has no retries, so one alarm adds at most one shard.
+- Nothing new to run: the topic, the alarms and the executor exist already.
 
 **Cons**
-- A spike is answered only after the next run of the agent and a press. The
-  run interval is a parameter (5 minutes by default).
-- A model outage or an unattended chat stops the scale up.
+- An alarm action runs once, at the change to ALARM (see Known drawbacks).
+- The executor adds a shard also when the coordinator is the limit, and the
+  join blocks writes for nothing. The agent can answer `none` in that case,
+  but it does not stop the alarm.
+- A removal by an alarm has no human to look at it. The minimum, the cooldown
+  and the 30 quiet minutes are the only guards.
+- The executor has a second input format next to the button.
+
+### The ops agent proposes, the user approves, the executor acts (only path)
+
+Every run the agent reads the metrics and may propose `add_shard` or
+`remove_shard`. It stays as a second path next to the alarms.
+
+**Pros**
+- The user sees the reasoning and the metrics before a shard starts. A join
+  blocks writes ([ADR-0018](0018-rebalancing.md)), so a shard at a wrong moment
+  costs a pause of writes.
+- The agent can answer `none` when the coordinator is the limit.
+
+**Cons**
+- A spike is answered only after the next run (5 minutes by default) and a
+  press. A model outage or an unattended chat stops the scale up. This is why
+  it is not the only path: M5 requires an automatic policy.
 
 ### Application Auto Scaling with a custom resource
 
@@ -178,7 +218,7 @@ we write, with `GET` (`desiredCapacity`, `actualCapacity`, `scalingStatus`) and
 `PATCH` (`desiredCapacity`) on `/scalableTargetDimensions/{id}`. Calls are
 signed with SigV4. AWS provides a step scaling policy, a minimum and a
 maximum, a cooldown, and a history of scaling actions. It was built and
-removed before it was connected to the alarm.
+removed.
 
 **Pros**
 - The policy, the minimum and the maximum, and the history come from AWS.
@@ -198,29 +238,13 @@ removed before it was connected to the alarm.
   never measured.
 - The history of AWS does not list the changes of the agent.
 
-### The p99 alarm, SNS, and the executor (not built)
-
-The p99 alarm sends a message to the existing SNS topic, and the executor
-subscribes to it and adds a shard.
-
-**Pros**
-- A scale up does not depend on the model or on a press.
-- The alarm and the topic already exist.
-
-**Cons**
-- An alarm action runs once, when the alarm goes from OK to ALARM. While it
-  stays in ALARM no second shard is added.
-- It adds a shard also when the coordinator is the limit, and the join blocks
-  writes for nothing.
-- The executor needs a second input format next to the button.
-
 ## Open points
 
 Numbers and checks that this ADR does not have yet:
 
 - **Minimum and maximum** number of shards, **cooldown**, and the **N
-  minutes** and the p99 level after which the ops agent may propose
-  `remove_shard` (template parameters of the ops agent).
+  minutes** and the p99 level of the quiet alarm (`QuietMinutes`,
+  `QuietP99Ms` of `root.yaml`; the agent uses the same values).
 - **Deploy resets the count.** The documentation says that CloudFormation
   sets `DesiredCount` from the template on each update of a service. Check
   it on a stack with a scaled-out shard: after a deploy, its tasks stop and

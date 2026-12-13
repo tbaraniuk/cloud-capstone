@@ -183,7 +183,8 @@ The executor SHALL remove the highest running shard. It SHALL first ask the
 coordinator to move the keys of that shard to the other shards, and only after
 that stop the three services of the shard. During the move, reads SHALL continue
 and writes SHALL wait. There SHALL be no scale-in policy of Application Auto
-Scaling: only an approved `remove_shard` removes a shard.
+Scaling. A shard is removed by an approved `remove_shard` or by the quiet
+alarm of `add-autoscaling`, both through the same executor checks.
 
 #### Scenario: Keys move first
 - **WHEN** the executor removes a shard

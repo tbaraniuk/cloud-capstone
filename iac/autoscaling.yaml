@@ -1,5 +1,6 @@
-# The executor of the ops agent (ADR-0015): the one function that changes the shards. The webhook of
-# the ops agent invokes it with an approved action. It checks the maximum, the minimum and the
+# The executor (ADR-0014, ADR-0015): the one function that changes the shards. Two callers invoke
+# it: the webhook of the ops agent with an approved action, and the SNS topic of the alarms
+# (the p99 alarm adds a shard, the quiet alarm removes one). It checks the maximum, the minimum and the
 # cooldown, adds or removes a shard and writes the result to the chat. It is in the VPC because a
 # removal asks the coordinator to move the keys.
 #
@@ -35,6 +36,12 @@ Parameters:
   Cooldown:
     Type: Number
     Description: Seconds between two changes of the number of shards
+  AlarmTopicArn:
+    Type: String
+    Description: AlarmTopicArn output of monitoring.yaml, the executor subscribes to it
+  ChatId:
+    Type: Number
+    Description: The chat that gets the result when an alarm, not a button, started the change
 
 Resources:
   # The function calls the ECS API through the NAT Gateway and the coordinator on port 8080.
@@ -96,9 +103,28 @@ Resources:
           MIN_CAPACITY: !Ref MinCapacity
           COOLDOWN: !Ref Cooldown
           TOKEN_PARAM: !Ref TokenParameter
+          NOTIFY_CHAT_ID: !Ref ChatId
+
+  # SNS invokes the function for every alarm of the topic. The function ignores the alarms that
+  # are not in ALARM_ACTIONS of scaling.py and the state OK.
+  AlarmSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlarmTopicArn
+      Protocol: lambda
+      Endpoint: !GetAtt ExecutorFunction.Arn
+
+  AlarmInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ExecutorFunction
+      Action: lambda:InvokeFunction
+      Principal: sns.amazonaws.com
+      SourceArn: !Ref AlarmTopicArn
 
   # The webhook invokes the executor with InvocationType Event. Lambda repeats a failed async call
-  # twice by default, and a repeated removal would write a second message.
+  # twice by default, and a repeated removal would write a second message. SNS also invokes it
+  # asynchronously, so this covers the alarms too.
   ExecutorAsyncConfig:
     Type: AWS::Lambda::EventInvokeConfig
     Properties:
@@ -108,5 +134,5 @@ Resources:
 
 Outputs:
   ExecutorFunctionArn:
-    Description: ExecutorFunction, invoked by the webhook of the ops agent
+    Description: ExecutorFunction, invoked by the webhook of the ops agent and by the alarm topic
     Value: !GetAtt ExecutorFunction.Arn
