@@ -57,8 +57,8 @@ code and the templates need on top of it.
   `InProgress`, the timeout of a call, and whether it limits `desiredCapacity`
   to the minimum and the maximum (task 4.2).
 - [The coordinator is the limit in the benchmark (100% CPU, shards 4–7%), so a
-  new shard may not lower the p99, and `/join-shard` holds an exclusive lock
-  while it migrates, so the p99 grows for that time] → known drawback in
+  new shard may not lower the p99, and `/join-shard` closes the write gate
+  while it migrates, so the p99 of writes grows for that time] → known drawback in
   ADR-0014. Task 5.1 checks whether the p99 falls after the shard joins.
 - [Open: what `PATCH` returns and what `GET` reports as `scalingStatus` when
   `desiredCapacity` is above the maximum or more than one above the current

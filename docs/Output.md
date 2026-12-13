@@ -15,10 +15,10 @@ logger, це окремі рядки на stdout.
 | `request` | INFO | усі | кожен HTTP-запит |
 | `server` | | усі | рядок uvicorn або бібліотеки |
 | `shard_registered` | INFO | координатор | лідер повідомив шард, свого лідера і своїх реплік |
-| `shard_joined` | INFO | координатор | шард завершив `join-shard` |
+| `shard_joined` | INFO | координатор | фонова задача `join-shard` перенесла рядки і додала шард у кільце |
 | `table_created` | INFO | координатор | зареєстровано таблицю |
 | `report_failed` | ERROR | лідер | `register-shard` не вдався |
-| `join_failed` | ERROR | лідер | `join-shard` не вдався, повтор через 2 с |
+| `join_failed` | ERROR | лідер, координатор | міграція чи запит `join-shard` не вдалися; лідер повторює запит через 2 с |
 | `catch_up_started` | INFO | лідер | лідер втратив диск і бере те, чого бракує, з репліки |
 | `catch_up_failed` | ERROR | лідер | запит до репліки під час відновлення не вдався |
 | `catch_up_finished` | INFO | лідер | відновлення завершено, `details.offset` |

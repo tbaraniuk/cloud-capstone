@@ -112,24 +112,31 @@ async def report(coordinator_url: str, name: str, address: str) -> None:
 
 
 async def join(coordinator_url: str, name: str) -> None:
-    """Ask the coordinator to add the shard to the ring, until it succeeds.
+    """Ask the coordinator to add the shard to the ring, until it succeeds (ADR-0018).
 
-    The answer comes after the migration, and the migration writes to this
-    leader, so the follower list must be accepted before (see `report`).
+    The coordinator moves the rows in a background task, and the migration writes to this
+    leader, so the follower list must be accepted before (see `report`). While the task runs,
+    the shard asks for its state. After "failed", or "idle" (the coordinator restarted and lost
+    the task), it asks to join again.
     """
     global joined
-    # no read timeout: the answer comes only after the migration
-    timeout = httpx.Timeout(None, connect=5)
-    async with traced_client(timeout=timeout) as client:
+    async with traced_client(timeout=httpx.Timeout(5)) as client:
         while True:
             try:
                 response = await client.post(f"{coordinator_url}/join-shard", json={"name": name})
                 response.raise_for_status()
-                joined = True
-                return
+                while (state := response.json())["state"] == "running":
+                    await asyncio.sleep(1)
+                    response = await client.get(f"{coordinator_url}/join-status/{name}")
+                    response.raise_for_status()
+                if state["state"] == "done":
+                    joined = True
+                    return
+                if state["state"] == "failed":
+                    logger.error(Event.JOIN_FAILED, extra={"details": {"error": state["error"]}})
             except httpx.HTTPError as error:
                 logger.error(Event.JOIN_FAILED, extra={"details": {"error": repr(error)}})
-                await asyncio.sleep(2)
+            await asyncio.sleep(2)
 
 
 def listed_followers() -> list[str]:

@@ -28,6 +28,11 @@ def empty_coordinator(tmp_path, monkeypatch):
     monkeypatch.setattr(coordinator, "turns", {})
     monkeypatch.setattr(coordinator, "ring", Ring([]))
     monkeypatch.setattr(coordinator, "lock", coordinator.RWLock())
+    monkeypatch.setattr(coordinator, "write_gate", asyncio.Event())
+    coordinator.write_gate.set()
+    monkeypatch.setattr(coordinator, "migration", asyncio.Lock())
+    monkeypatch.setattr(coordinator, "join_states", {})
+    monkeypatch.setattr(coordinator, "join_tasks", {})
     assert (
         client.post("/create-table", json={"name": "users", "partition_key": "id"}).status_code
         == 200
@@ -59,10 +64,18 @@ def report(name, leader, followers):
     ).status_code
 
 
+def join(name):
+    """Ask to join and wait for the background task. 200 when the shard is in the ring, else 503."""
+    assert client.post("/join-shard", json={"name": name}).status_code == 200
+    while (state := client.get(f"/join-status/{name}").json())["state"] == "running":
+        time.sleep(0.05)
+    return 200 if state["state"] == "done" else 503
+
+
 def register(shard):
     """What a leader does: report its followers, then ask to join. Returns the status of the join."""
     assert report(shard.name, shard.leader, shard.followers) == 200
-    return client.post("/join-shard", json={"name": shard.name}).status_code
+    return join(shard.name)
 
 
 def create(record):
@@ -175,7 +188,7 @@ def test_unreachable_new_shard_keeps_the_ring_and_a_rerun_succeeds(new_shard, sh
         create(record)
 
     assert report("b", f"http://127.0.0.1:{free_port()}", second.followers) == 200
-    assert client.post("/join-shard", json={"name": "b"}).status_code == 503
+    assert join("b") == 503
     assert not coordinator.shards["b"].joined
     assert read("1").status_code == 200
 
@@ -288,6 +301,10 @@ def test_self_registration_and_coordinator_restart(start_server, shard_client, t
             start_server, tmp_path_factory.mktemp(name), coordinator_url=url, name=name
         )
         wait_for_shard(tmp_path / "s.json", name)
+        deadline = time.monotonic() + 15  # the old copies are deleted after the switch
+        while shard_client.get(f"{url}/join-status/{name}").json()["state"] != "done":
+            assert time.monotonic() < deadline, f"{name} did not finish the join"
+            time.sleep(0.1)
         return Shard(name, processes)
 
     process = start_server("coordinator", port, env)
@@ -334,3 +351,152 @@ def test_leader_counts_followers_only_after_the_coordinator_accepted_the_list(
     )
     wait_for_file(shards_file, '"joined": true')
     assert shard_client.post(f"{leader}/put", json=entry).status_code == 200
+
+
+def leave(name):
+    return client.post("/leave-shard", json={"name": name}).status_code
+
+
+def test_leave_moves_all_rows_to_the_remaining_shard(new_shard, shard_client):
+    first, second = new_shard("a"), new_shard("b")
+    assert register(first) == 200
+    for record in records().values():
+        create(record)
+    assert register(second) == 200
+
+    assert leave("b") == 200
+    assert not coordinator.shards["b"].joined and coordinator.load_shards() == coordinator.shards
+    assert client.get("/get-shards").json() == {"shards": ["a"]}
+    assert rows_of(shard_client, first.leader) == records()
+    for key in KEYS:
+        assert read(key).json() == {"record": records()[key]}
+    assert leave("b") == 200  # repeated: nothing changes
+
+
+def test_leave_of_an_unknown_shard_is_404_and_of_the_last_shard_is_409(new_shard):
+    assert leave("x") == 404
+    assert register(new_shard("a")) == 200
+    assert leave("a") == 409
+    assert coordinator.shards["a"].joined
+
+
+def test_failed_copy_keeps_the_ring_and_writes_resume(new_shard, shard_client, monkeypatch):
+    first, second = new_shard("a"), new_shard("b")
+    assert register(first) == 200
+    for record in records().values():
+        create(record)
+    assert register(second) == 200
+    send = coordinator.send
+
+    async def failing_send(http, address, path, row):
+        raise httpx.ConnectError("lost connection")
+
+    monkeypatch.setattr(coordinator, "send", failing_send)
+    assert leave("b") == 503
+    assert coordinator.shards["b"].joined and coordinator.write_gate.is_set()
+    create({"id": "after", "text": "x"})  # a write is not stuck behind the gate
+    assert read("after").status_code == 200
+
+    monkeypatch.setattr(coordinator, "send", send)
+    assert leave("b") == 200
+    assert rows_of(shard_client, first.leader).keys() == {*KEYS, "after"}
+
+
+def test_reads_continue_and_writes_wait_while_the_keys_move(new_shard, monkeypatch):
+    first, second = new_shard("a"), new_shard("b")
+    assert register(first) == 200
+    for record in records().values():
+        create(record)
+    assert register(second) == 200
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=coordinator.app)
+        async with (
+            httpx.AsyncClient(trust_env=False) as shards,
+            httpx.AsyncClient(transport=transport, base_url="http://c") as c,
+        ):
+            monkeypatch.setattr(coordinator, "shard_client", shards)
+            copying, release = asyncio.Event(), asyncio.Event()
+            send = coordinator.send
+
+            async def slow_send(http, address, path, row):
+                copying.set()
+                await release.wait()
+                await send(http, address, path, row)
+
+            monkeypatch.setattr(coordinator, "send", slow_send)
+            move = asyncio.create_task(c.post("/leave-shard", json={"name": "b"}))
+            await asyncio.wait_for(copying.wait(), 5)
+            answer = await c.post("/exists", json={"table": "users", "key": {"id": "1"}})
+            assert answer.status_code == 200  # a read during the move
+            write = asyncio.create_task(
+                c.post("/create", json={"table": "users", "record": {"id": "new", "text": "x"}})
+            )
+            await asyncio.sleep(0.2)
+            assert not write.done()  # a write waits
+            release.set()
+            assert (await move).status_code == 200
+            assert (await write).status_code == 200
+
+    asyncio.run(scenario())
+
+
+def test_reads_continue_and_writes_wait_while_the_keys_move_to_a_joining_shard(
+    new_shard, monkeypatch
+):
+    first, second = new_shard("a"), new_shard("b")
+    assert register(first) == 200
+    for record in records().values():
+        create(record)
+    assert report("b", second.leader, second.followers) == 200
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=coordinator.app)
+        async with (
+            httpx.AsyncClient(trust_env=False) as shards,
+            httpx.AsyncClient(transport=transport, base_url="http://c") as c,
+        ):
+            monkeypatch.setattr(coordinator, "shard_client", shards)
+            copying, release = asyncio.Event(), asyncio.Event()
+            send = coordinator.send
+
+            async def slow_send(http, address, path, row):
+                copying.set()
+                await release.wait()
+                await send(http, address, path, row)
+
+            monkeypatch.setattr(coordinator, "send", slow_send)
+            answer = await c.post("/join-shard", json={"name": "b"})
+            assert answer.json()["state"] == "running"  # it answers at once
+            await asyncio.wait_for(copying.wait(), 5)
+            again = await c.post("/join-shard", json={"name": "b"})
+            assert again.json()["state"] == "running" and len(coordinator.join_tasks) == 1
+            answer = await c.post("/exists", json={"table": "users", "key": {"id": "1"}})
+            assert answer.status_code == 200  # a read during the move
+            write = asyncio.create_task(
+                c.post("/create", json={"table": "users", "record": {"id": "new", "text": "x"}})
+            )
+            await asyncio.sleep(0.2)
+            assert not write.done()  # a write waits
+            release.set()
+            assert (await write).status_code == 200
+            await asyncio.gather(*coordinator.join_tasks.values())
+            status = await c.get("/join-status/b")
+            assert status.json()["state"] == "done"
+
+    asyncio.run(scenario())
+    assert coordinator.shards["b"].joined
+
+
+def test_failed_join_reports_the_reason_and_the_status_of_an_unknown_shard_is_404(
+    new_shard, monkeypatch
+):
+    first, second = new_shard("a"), new_shard("b")
+    assert register(first) == 200
+    create({"id": "1", "text": "x"})
+    assert report("b", f"http://127.0.0.1:{free_port()}", second.followers) == 200
+    assert client.get("/join-status/b").json() == {"state": "idle", "error": None}
+    assert join("b") == 503
+    status = client.get("/join-status/b").json()
+    assert status["state"] == "failed" and "ConnectError" in status["error"]
+    assert client.get("/join-status/x").status_code == 404

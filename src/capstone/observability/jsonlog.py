@@ -18,6 +18,7 @@ TRACE_HEADER = "X-Trace-Id"
 class Event(StrEnum):
     SHARD_REGISTERED = "shard_registered"
     SHARD_JOINED = "shard_joined"
+    SHARD_LEFT = "shard_left"
     TABLE_CREATED = "table_created"
     REPORT_FAILED = "report_failed"
     JOIN_FAILED = "join_failed"
