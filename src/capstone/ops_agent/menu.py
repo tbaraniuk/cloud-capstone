@@ -1,6 +1,6 @@
 """Menu of the Telegram bot (add-ops-agent, section 6). A button only reads.
 
-Shards, Metrics and Scaling actions run the code of the snapshot of the agent.
+Shards and Metrics run the code of the snapshot of the agent.
 """
 
 import json
@@ -8,7 +8,6 @@ import json
 BUTTONS = [
     ("Shards", "m:shards"),
     ("Metrics", "m:metrics"),
-    ("Scaling actions", "m:actions"),
 ]
 METRICS_MINUTES = 15
 
@@ -31,8 +30,6 @@ def text(kind, shard_state, metrics):
     if kind == "shards":
         state = shard_state()
         return _dump({"shards": state["shards"], "last_add": state["last_add"]})
-    if kind == "actions":
-        return _dump(shard_state()["scaling_actions"])
     if kind == "metrics":
         return _metrics({m: metrics(metric=m, minutes=METRICS_MINUTES) for m in ("p99", "cpu")})
     return "Unknown button."

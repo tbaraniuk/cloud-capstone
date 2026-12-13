@@ -6,7 +6,6 @@ Parameters:
   ShardIds:
     # all shards up to the maximum; the ones above the minimum start with no tasks
     Type: CommaDelimitedList
-    Default: "1,2,3"
   VpcId:
     Type: AWS::EC2::VPC::Id
   PrivateSubnetId:
@@ -267,7 +266,7 @@ Resources:
       ServiceRegistries: [{RegistryArn: !GetAtt CoordinatorDiscovery.Arn, ContainerName: coordinator, ContainerPort: 8080}]
 
   # --- MCP server over HTTP (add-remote-access) ---
-  # No session is kept (stateless_http), so two tasks serve the calls of one client.
+  # No session is kept (stateless_http), so any task serves any call of one client.
   # The gateway needs the port, so only an SRV record.
 
   McpDiscovery:
@@ -311,7 +310,7 @@ Resources:
     Properties:
       Cluster: !Ref Cluster
       LaunchType: FARGATE
-      DesiredCount: 2
+      DesiredCount: 1
       TaskDefinition: !Ref McpTaskDefinition
       EnableExecuteCommand: true
       DeploymentConfiguration: {DeploymentCircuitBreaker: {Enable: true, Rollback: true}}
@@ -437,6 +436,8 @@ Outputs:
     Value: !Ref ClientSecurityGroup
   CoordinatorUrl:
     Value: !Sub "http://coordinator.${NamespaceName}:8080"
+  CoordinatorServiceName:
+    Value: !GetAtt CoordinatorService.Name
   CoordinatorServiceArn:
     Value: !GetAtt CoordinatorDiscovery.Arn
   CoordinatorSecurityGroupId:

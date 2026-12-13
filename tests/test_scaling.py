@@ -1,11 +1,8 @@
-import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from capstone import scaling
-
-EVENT = {"pathParameters": {"id": "shards"}}
 
 
 class FakeEcs:
@@ -55,73 +52,6 @@ def environment(monkeypatch):
     monkeypatch.setenv("COOLDOWN", "300")
 
 
-def get(running, joined):
-    response = scaling.get_handler(EVENT, None, FakeEcs(counts(*running)), lambda url: joined)
-    assert response["statusCode"] == 200
-    return json.loads(response["body"])
-
-
-def test_shard_started_but_not_in_the_ring_is_in_progress():
-    body = get(running=("1", "2", "3"), joined=2)
-    assert (body["desiredCapacity"], body["actualCapacity"]) == (3, 2)
-    assert body["scalingStatus"] == "InProgress"
-
-
-def test_shard_in_the_ring_is_successful():
-    body = get(running=("1", "2", "3"), joined=3)
-    assert (body["desiredCapacity"], body["actualCapacity"]) == (3, 3)
-    assert body["scalingStatus"] == "Successful"
-    assert body["resourceName"] == body["dimensionName"] == "shards"
-
-
-def test_shard_with_one_service_started_is_not_counted():
-    fake = counts("1", "2")
-    fake["shard-3-a"] = 1
-    response = scaling.get_handler(EVENT, None, FakeEcs(fake), lambda url: 2)
-    assert json.loads(response["body"])["desiredCapacity"] == 2
-
-
-def patch(ecs, wanted):
-    response = scaling.patch_handler({"body": json.dumps({"desiredCapacity": wanted})}, None, ecs)
-    assert response["statusCode"] == 200
-    return json.loads(response["body"])
-
-
-def test_patch_starts_the_three_services_of_the_next_shard():
-    ecs = FakeEcs(counts("1", "2"))
-    assert patch(ecs, 3) == {"desiredCapacity": 3}
-    assert sorted(ecs.updates) == ["shard-3-a", "shard-3-b", "shard-3-c"]
-    assert all(ecs.counts[f"shard-3-{r}"] == 1 for r in scaling.REPLICAS)
-
-
-def test_repeated_patch_changes_nothing():
-    ecs = FakeEcs(counts("1", "2"))
-    patch(ecs, 3)
-    ecs.updates.clear()
-    assert patch(ecs, 3) == {"desiredCapacity": 3}
-    assert ecs.updates == []
-
-
-def test_patch_finishes_a_shard_started_halfway():
-    fake = counts("1", "2")
-    fake["shard-3-a"] = 1
-    ecs = FakeEcs(fake)
-    patch(ecs, 3)
-    assert sorted(ecs.updates) == ["shard-3-b", "shard-3-c"]
-
-
-def test_patch_above_the_maximum_changes_nothing():
-    ecs = FakeEcs(counts("1", "2"))
-    assert patch(ecs, 4) == {"desiredCapacity": 2}
-    assert ecs.updates == []
-
-
-def test_patch_at_the_maximum_changes_nothing():
-    ecs = FakeEcs(counts("1", "2", "3"))
-    assert patch(ecs, 3) == {"desiredCapacity": 3}
-    assert ecs.updates == []
-
-
 NOW = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
 
 
@@ -129,30 +59,10 @@ def started_ago(seconds, *shards):
     return {f"shard-{i}-{r}": NOW - timedelta(seconds=seconds) for i in shards for r in "abc"}
 
 
-def test_patch_inside_the_cooldown_changes_nothing_and_returns_the_current_capacity():
-    ecs = FakeEcs(counts("1", "2"), started_ago(60, 2))
-    response = scaling.patch_handler({"body": json.dumps({"desiredCapacity": 3})}, None, ecs, NOW)
-    # so the target is not stuck, and the reason is there for the reader
-    assert json.loads(response["body"]) == {"desiredCapacity": 2, "reason": "cooldown"}
-    assert ecs.updates == []
-
-
-def test_patch_after_the_cooldown_adds_the_shard():
-    ecs = FakeEcs(counts("1", "2"), started_ago(600, 2))
-    scaling.patch_handler({"body": json.dumps({"desiredCapacity": 3})}, None, ecs, NOW)
-    assert len(ecs.updates) == 3
-
-
-def test_patch_with_no_start_event_listed_has_no_cooldown():
-    ecs = FakeEcs(counts("1", "2"))
-    scaling.patch_handler({"body": json.dumps({"desiredCapacity": 3})}, None, ecs, NOW)
-    assert len(ecs.updates) == 3
-
-
 def invoke(ecs, action, leave=None, send=None, now=NOW):
     """What the webhook does at an approved button. Returns the result, the chat, the leaves."""
     chat, left = [], []
-    result = scaling.patch_handler(
+    result = scaling.executor_handler(
         {"action": action, "chat_id": 7},
         None,
         ecs,
@@ -229,18 +139,6 @@ def test_add_and_removal_count_in_the_same_cooldown():
 def test_a_removal_counts_in_the_cooldown_though_the_shard_no_longer_runs():
     ecs = FakeEcs(counts("1", "2"), started_ago(10, 3))  # the stop event of shard 3
     assert invoke(ecs, "add_shard")[0]["reason"] == "cooldown"
-
-
-def patch_at(ecs, wanted):
-    response = scaling.patch_handler(
-        {"body": json.dumps({"desiredCapacity": wanted})}, None, ecs, NOW
-    )
-    return json.loads(response["body"])
-
-
-def test_patch_never_removes_a_shard():
-    ecs = FakeEcs(counts("1", "2", "3"))
-    assert patch_at(ecs, 2) == {"desiredCapacity": 3} and ecs.updates == []
 
 
 def test_telegram_down_keeps_the_change():

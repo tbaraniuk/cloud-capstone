@@ -27,7 +27,7 @@ The stack runs in eu-north-1 on ECS Fargate: one coordinator, two shards (and
 their replicas), one EFS file system for the coordinator, Cloud Map names
 like `coordinator.capstone.local`. A third shard is defined with no tasks
 (ADR-0014). Users reach the stack through an API Gateway with a Cognito
-login, and an MCP server runs as a service of two tasks (ADR-0016). The
+login, and an MCP server runs as a service of one task (ADR-0016). The
 deploy runs only from GitHub.
 
 1. Push to `main`. CI builds the image and pushes it to ghcr.io under the

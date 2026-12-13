@@ -304,7 +304,7 @@ async def add_shard(name: str) -> None:
     Writes wait at `write_gate` while the rows are copied, reads continue from the old ring:
     the new shard is not in it, and the old shards keep all their rows until the switch. The ring
     is switched under the exclusive lock (disk first, then memory). The old copies are deleted
-    after the gate is open: nothing points to them, and a failed delete is cleaned by step 0 of
+    after the gate is open: nothing points to them, and a failed delete is cleaned by
     the next join. The caller holds `migration`. Rows are read from and written to leaders only.
     """
     global ring
@@ -318,15 +318,17 @@ async def add_shard(name: str) -> None:
             async with lock.exclusive():
                 pass  # the writes that were in flight are done
             if joined:
-                # 0. delete leftovers of earlier failed migrations
-                for shard in joined + [name]:
+                # 0. the new shard: delete leftovers of earlier failed migrations. Before the
+                # copy, or a copied row would look like a leftover (the shard is not in the ring).
+                async for row in scan(client, shards[name].leader):
+                    await send(client, shards[name].leader, "/delete", row)
+                # 1. one pass over each old shard: delete a leftover (the ring gives the row to
+                # another shard), else copy the row if the new ring gives it to the new shard
+                for shard in joined:
                     async for row in scan(client, shards[shard].leader):
                         if ring.lookup(row.table, row.partition_key) != shard:
                             await send(client, shards[shard].leader, "/delete", row)
-                # 1. copy
-                for shard in joined:
-                    async for row in scan(client, shards[shard].leader):
-                        if new_ring.lookup(row.table, row.partition_key) == name:
+                        elif new_ring.lookup(row.table, row.partition_key) == name:
                             await send(client, shards[name].leader, "/put", row)
                             moved.append((shard, row))
 
@@ -348,7 +350,7 @@ async def remove_shard(name: str) -> None:
 
     Reads continue during the copy, from the old ring. Writes wait at `write_gate`, so no row
     changes while it is copied. The ring is switched under the exclusive lock (disk first, then
-    memory). The old rows stay: the shard stops, and a join deletes leftovers (step 0 of `add_shard`).
+    memory). The old rows stay: the shard stops, and the next join deletes leftovers.
     The caller holds `migration`.
     """
     global ring

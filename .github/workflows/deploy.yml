@@ -14,7 +14,7 @@ env:
   AWS_DEFAULT_REGION: eu-north-1
 
 jobs:
-  package:
+  deploy:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
@@ -28,18 +28,6 @@ jobs:
           echo "BUCKET=capstone-cfn-templates-$account" >> "$GITHUB_ENV"
       - run: aws s3api head-bucket --bucket "$BUCKET" --expected-bucket-owner "$ACCOUNT" || aws s3 mb "s3://$BUCKET"
       - run: aws cloudformation package --template-file iac/root.yaml --s3-bucket "$BUCKET" --output-template-file packaged.yaml
-      - uses: actions/upload-artifact@v4
-        with:
-          name: packaged
-          path: packaged.yaml
-
-  deploy:
-    needs: package
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: packaged
       # The digest of the image that CI pushed under the tag of this commit.
       - run: echo "DIGEST=$(docker buildx imagetools inspect "ghcr.io/${{ github.repository }}:${{ github.sha }}" --format '{{.Manifest.Digest}}')" >> "$GITHUB_ENV"
       # A new digest makes ECS replace the tasks. The image of this commit must

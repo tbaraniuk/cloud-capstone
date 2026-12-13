@@ -101,8 +101,8 @@ promise it.
 3. `PutMetricData` calls from the code.
 
 **Option 1** needs no new resource. The logs are already JSON and already in
-CloudWatch ([structured logging](../openspec/changes/add-structured-logging/proposal.md)), and CloudWatch gives percentiles, a dashboard, alarms, and a metric
-for Application Auto Scaling.
+CloudWatch ([structured logging](../openspec/changes/add-structured-logging/proposal.md)), and CloudWatch gives percentiles, a dashboard, alarms, and the metrics
+that the ops agent reads.
 
 **Option 2** is the common standard, but it needs a Prometheus server as a
 task. ECS can not scale on a Prometheus metric without an adapter.

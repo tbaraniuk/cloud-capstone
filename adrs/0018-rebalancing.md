@@ -25,8 +25,9 @@ and what happens when it fails.
   and asking the new ring for its owner.
 - **Join, in order:**
   1. Close the write gate and wait for the writes in flight.
-  2. Delete leftovers of earlier failed moves.
-  3. Copy the rows that the new ring gives to the new shard.
+  2. Delete leftovers of earlier failed moves on the new shard.
+  3. Read each old shard once: delete its leftovers, and copy the rows that
+     the new ring gives to the new shard.
   4. Switch the ring under an exclusive lock: disk first, then memory.
   5. Open the write gate.
   6. Delete the old copies.
@@ -44,7 +45,7 @@ and what happens when it fails.
   must wait for it, because the services of the shard stop right after.
 - **Failure:** the ring changes only at step 4, so a failed move leaves the old
   ring in force. The state becomes "failed", and the shard calls
-  `/join-shard` again. Leftovers are deleted at step 2 of the next join.
+  `/join-shard` again. Leftovers are deleted at steps 2 and 3 of the next join.
 
 Writes wait for the whole scan and copy. The wait grows with the amount of data
 in all shards, not only with the moved part. We accept this limit. There is no

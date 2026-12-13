@@ -1,11 +1,7 @@
-# Scaling of the number of shards (ADR-0014, add-autoscaling): an API Gateway REST API
-# that Application Auto Scaling calls with SigV4, two Lambda functions behind it
-# (GET: status, PATCH: start the next shard), the scalable target and the scaling policy.
-# The policy becomes an action of the p99 alarm in monitoring.yaml.
-#
-# PatchFunction is also the executor of the ops agent (ADR-0015): the webhook invokes it with
-# an action, and it adds or removes a shard and writes the result to the chat. Application
-# Auto Scaling only adds. It is in the VPC because a removal asks the coordinator to move keys.
+# The executor of the ops agent (ADR-0015): the one function that changes the shards. The webhook of
+# the ops agent invokes it with an approved action. It checks the maximum, the minimum and the
+# cooldown, adds or removes a shard and writes the result to the chat. It is in the VPC because a
+# removal asks the coordinator to move the keys.
 #
 # Deploy with `aws cloudformation package`: it zips ../src for the executor.
 
@@ -14,7 +10,7 @@ Parameters:
     Type: AWS::EC2::VPC::Id
   SubnetId:
     Type: AWS::EC2::Subnet::Id
-    Description: Private subnet of the coordinator, for the Lambda functions
+    Description: Private subnet of the coordinator, for the Lambda function
   ClusterName:
     Type: String
     Description: ECS cluster of the app stack
@@ -26,33 +22,27 @@ Parameters:
   ShardIds:
     # the same list as ShardIds of app.yaml
     Type: String
-    Default: "1,2,3"
   MinCapacity:
     Type: Number
-    Default: 2
     Description: Shards that run from the start (the ones with desired count 1 in app.yaml)
   MaxCapacity:
     Type: Number
-    Default: 3
     Description: The length of ShardIds
   TokenParameter:
     Type: String
     Default: /capstone/telegram-bot-token
     Description: SecureString parameter with the token of the bot, to write the result of an approved action to the chat
   Cooldown:
-    # start value, to be set from the measured time from PATCH to a joined shard (task 4.2)
     Type: Number
-    Default: 300
-    Description: Seconds between two scaling actions of the policy
+    Description: Seconds between two changes of the number of shards
 
 Resources:
-  # --- Lambda functions ---
-  # They call the ECS API through the NAT Gateway and the coordinator on port 8080.
+  # The function calls the ECS API through the NAT Gateway and the coordinator on port 8080.
 
   FunctionSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: Scaling Lambda functions
+      GroupDescription: Executor of the ops agent
       VpcId: !Ref VpcId
 
   CoordinatorFromFunctions:
@@ -64,26 +54,7 @@ Resources:
       FromPort: 8080
       ToPort: 8080
 
-  # GET only reads the services, PATCH is the only one that changes them.
-  GetRole:
-    Type: AWS::IAM::Role
-    Properties:
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - {Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}
-      ManagedPolicyArns:
-        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
-      Policies:
-        - PolicyName: describe-shard-services
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Effect: Allow
-                Action: ecs:DescribeServices
-                Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service/${ClusterName}/shard-*
-
-  PatchRole:
+  ExecutorRole:
     Type: AWS::IAM::Role
     Properties:
       AssumeRolePolicyDocument:
@@ -104,30 +75,13 @@ Resources:
                 Action: ssm:GetParameter
                 Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TokenParameter}
 
-  GetFunction:
+  ExecutorFunction:
     Type: AWS::Lambda::Function
     Properties:
       Runtime: python3.14
-      Handler: scaling.get_handler
-      Code: ../src/capstone
-      Role: !GetAtt GetRole.Arn
-      Timeout: 15
-      VpcConfig:
-        SubnetIds: [!Ref SubnetId]
-        SecurityGroupIds: [!Ref FunctionSecurityGroup]
-      Environment:
-        Variables:
-          CLUSTER: !Ref ClusterName
-          SHARD_IDS: !Ref ShardIds
-          COORDINATOR_URL: !Ref CoordinatorUrl
-
-  PatchFunction:
-    Type: AWS::Lambda::Function
-    Properties:
-      Runtime: python3.14
-      Handler: capstone.scaling.patch_handler
+      Handler: capstone.scaling.executor_handler
       Code: ../src
-      Role: !GetAtt PatchRole.Arn
+      Role: !GetAtt ExecutorRole.Arn
       # a removal waits for the coordinator to move the keys (LEAVE_TIMEOUT in scaling.py is shorter)
       Timeout: 300
       VpcConfig:
@@ -145,123 +99,14 @@ Resources:
 
   # The webhook invokes the executor with InvocationType Event. Lambda repeats a failed async call
   # twice by default, and a repeated removal would write a second message.
-  PatchAsyncConfig:
+  ExecutorAsyncConfig:
     Type: AWS::Lambda::EventInvokeConfig
     Properties:
-      FunctionName: !Ref PatchFunction
+      FunctionName: !Ref ExecutorFunction
       Qualifier: $LATEST
       MaximumRetryAttempts: 0
 
-  # --- endpoint ---
-  # AWS_IAM: the call must have a valid SigV4 signature. The service-linked role of
-  # Application Auto Scaling for custom resources (created with the scalable target)
-  # may call execute-api, so no resource policy is needed.
-
-  Api:
-    Type: AWS::ApiGateway::RestApi
-    Properties:
-      Name: capstone-scaling
-      EndpointConfiguration: {Types: [REGIONAL]}
-
-  DimensionsResource:
-    Type: AWS::ApiGateway::Resource
-    Properties:
-      RestApiId: !Ref Api
-      ParentId: !GetAtt Api.RootResourceId
-      PathPart: scalableTargetDimensions
-
-  DimensionResource:
-    Type: AWS::ApiGateway::Resource
-    Properties:
-      RestApiId: !Ref Api
-      ParentId: !Ref DimensionsResource
-      PathPart: "{id}"
-
-  GetMethod:
-    Type: AWS::ApiGateway::Method
-    Properties:
-      RestApiId: !Ref Api
-      ResourceId: !Ref DimensionResource
-      HttpMethod: GET
-      AuthorizationType: AWS_IAM
-      Integration:
-        Type: AWS_PROXY
-        IntegrationHttpMethod: POST
-        Uri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${GetFunction.Arn}/invocations
-
-  PatchMethod:
-    Type: AWS::ApiGateway::Method
-    Properties:
-      RestApiId: !Ref Api
-      ResourceId: !Ref DimensionResource
-      HttpMethod: PATCH
-      AuthorizationType: AWS_IAM
-      Integration:
-        Type: AWS_PROXY
-        IntegrationHttpMethod: POST
-        Uri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${PatchFunction.Arn}/invocations
-
-  GetPermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      FunctionName: !Ref GetFunction
-      Action: lambda:InvokeFunction
-      Principal: apigateway.amazonaws.com
-      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/GET/scalableTargetDimensions/*
-
-  PatchPermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      FunctionName: !Ref PatchFunction
-      Action: lambda:InvokeFunction
-      Principal: apigateway.amazonaws.com
-      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/PATCH/scalableTargetDimensions/*
-
-  Deployment:
-    Type: AWS::ApiGateway::Deployment
-    DependsOn: [GetMethod, PatchMethod]
-    Properties:
-      RestApiId: !Ref Api
-
-  Stage:
-    Type: AWS::ApiGateway::Stage
-    Properties:
-      RestApiId: !Ref Api
-      DeploymentId: !Ref Deployment
-      StageName: prod
-
-  # --- scaling ---
-
-  ScalableTarget:
-    Type: AWS::ApplicationAutoScaling::ScalableTarget
-    DependsOn: Stage
-    Properties:
-      ServiceNamespace: custom-resource
-      ScalableDimension: custom-resource:ResourceType:Property
-      ResourceId: !Sub https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}/prod/scalableTargetDimensions/shards
-      MinCapacity: !Ref MinCapacity
-      MaxCapacity: !Ref MaxCapacity
-
-  # One step: the alarm in ALARM (metric at or above its threshold) adds one shard.
-  ScalingPolicy:
-    Type: AWS::ApplicationAutoScaling::ScalingPolicy
-    Properties:
-      PolicyName: capstone-add-shard
-      PolicyType: StepScaling
-      ScalingTargetId: !Ref ScalableTarget
-      StepScalingPolicyConfiguration:
-        AdjustmentType: ChangeInCapacity
-        Cooldown: !Ref Cooldown
-        MetricAggregationType: Maximum
-        StepAdjustments:
-          - {MetricIntervalLowerBound: 0, ScalingAdjustment: 1}
-
 Outputs:
   ExecutorFunctionArn:
-    Description: PatchFunction, invoked by the webhook of the ops agent
-    Value: !GetAtt PatchFunction.Arn
-  ScalingPolicyArn:
-    Description: Action of the p99 alarm in monitoring.yaml
-    Value: !Ref ScalingPolicy
-  ScalingApiUrl:
-    Value: !Sub https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}/prod
+    Description: ExecutorFunction, invoked by the webhook of the ops agent
+    Value: !GetAtt ExecutorFunction.Arn

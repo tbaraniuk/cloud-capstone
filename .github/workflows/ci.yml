@@ -1,5 +1,4 @@
-# Tests, template lint, and image build. No deploy: AWS credentials of the
-# sandbox are temporary.
+# Tests, template lint, and image build. The deploy is the separate Deploy workflow.
 name: CI
 
 on:

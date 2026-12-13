@@ -9,7 +9,6 @@ NOW = datetime(2026, 1, 1, 14, 15, tzinfo=UTC)
 STATE = {
     "shards": {"shard-1": {"desired": 3, "running": 3}, "shard-2": {"desired": 3, "running": 3}},
     "last_add": "2026-01-01T13:00:00+00:00",
-    "scaling_actions": [],
 }
 
 

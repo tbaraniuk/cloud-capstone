@@ -14,8 +14,7 @@
   with IAM, and the price is per token.
 - **Forced tool call:** a Bedrock option that makes the model answer by calling
   one given tool. The answer is JSON with a fixed shape.
-- **Executor:** the scaling Lambda function behind `PATCH` (`scaling.py`), in
-  the VPC. It reads the number of running shards itself, checks the maximum, the
+- **Executor:** the Lambda function of `scaling.py`, in the VPC. It reads the number of running shards itself, checks the maximum, the
   minimum and the cooldown, and adds or removes one shard. It is the only code
   that changes the number of running shards.
 - **EventBridge Scheduler:** the AWS service that starts something on a fixed
@@ -34,9 +33,8 @@
 
 M5 asks for an agent that reads the alerts and the metrics and proposes an
 action (rebalance, scale up, scale down) with the reasoning. The scaling
-itself is decided by Application Auto Scaling
-([ADR-0014](0014-autoscaling-mechanism.md)), and the ops agent is a separate
-process with its own rights ([ADR-0010](0010-agent-boundaries.md)). We must
+itself is described in [ADR-0014](0014-autoscaling-mechanism.md), and the ops
+agent is a separate process with its own rights ([ADR-0010](0010-agent-boundaries.md)). We must
 decide what the agent is, what starts it, where its history lives, and what it
 may do.
 
@@ -73,7 +71,7 @@ may do.
   header of Telegram and a `chat_id` from the allowlist. The token of the bot is
   in SSM Parameter Store (SecureString), which costs nothing and has no rotation
   we need.
-- **Menu:** the bot has buttons Shards, Metrics and Scaling actions. A button
+- **Menu:** the bot has buttons Shards and Metrics. A button
   only reads. It runs the code that builds the snapshot, with the rights of the
   webhook function, and acts only for a `chat_id` in the allowlist.
 - **Messages of the user:** a message is a request, not a fact. The model must
@@ -81,38 +79,29 @@ may do.
   whatever the model or the user said. When the message is a reply to a message
   of the agent, the text of that message goes into the prompt, so the model sees
   what the user answers.
-- **Executor:** one function. Application Auto Scaling calls it through API
-  Gateway (`PATCH`, SigV4) as in [ADR-0014](0014-autoscaling-mechanism.md), and
-  `WebhookFunction` invokes it directly with `lambda:InvokeFunction`. Both
-  callers share the maximum, the minimum (2) and the cooldown. The webhook sends
-  an action, not a number: the executor reads the running shards at the moment
-  it runs, so a late or repeated press is checked against the current state.
-  `PATCH` only adds: a `desiredCapacity` that is not above the running shards
-  changes nothing, so Application Auto Scaling can never remove a shard. It
-  returns the reason of a refusal, for example `cooldown`, next to
-  `desiredCapacity`; Application Auto Scaling reads only `desiredCapacity`.
-  When the call has a `chat_id`, the executor writes the result to the chat, so
-  its role reads the token of the bot and the function reaches Telegram.
+- **Executor:** one function. `WebhookFunction` invokes it directly with
+  `lambda:InvokeFunction`. The webhook sends an action, not a number: the
+  executor reads the running shards at the moment it runs, so a late or
+  repeated press is checked against the current state. It checks the maximum,
+  the minimum (2) and the cooldown, and writes the result to the chat, so its
+  role reads the token of the bot and the function reaches Telegram.
 - **Removal:** the executor takes the highest running shard. It asks the
   coordinator to move the keys of that shard to the new owners (`/leave-shard`,
   the mirror of `/join-shard`), and only then sets the desired count of its
   three services to 0. During the migration reads continue and writes wait. The
-  algorithm is decided in [ADR-0018](0018-rebalancing.md). There is no scale-in policy of
-  Application Auto Scaling and no second alarm: only the agent removes a shard.
+  algorithm is decided in [ADR-0018](0018-rebalancing.md).
 - **Why the executor is in the VPC:** the migration needs the coordinator, and
   `WebhookFunction` is outside the VPC because it must reach Telegram. A direct
   path from the webhook to the coordinator was rejected: it is a second entry
   that only a security group protects, and the gateway logs do not show it.
 - **If the model is not available:** no proposal is made, and the chat gets a
-  message with a notification. Scale up by Application Auto Scaling does not
-  depend on the model and continues.
+  message with a notification. Nothing adds a shard while the model is not
+  available, because only a proposal that the user approves changes the shards.
 
 ## Who changes shards
 
 ```mermaid
 flowchart LR
-    alarm[p99 alarm] --> aas[Application Auto Scaling]
-    aas -->|PATCH| exec
     agent[Agent proposal] -->|Approve button| web[WebhookFunction]
     web -->|invoke| exec
     exec["Executor<br/>maximum, minimum, cooldown"] -->|remove only: move the keys| coord[Coordinator]
@@ -210,8 +199,7 @@ not lower its CPU. Action: none.
   every run while the p99 is high. The snapshot holds the maximum, the minimum,
   the cooldown and the last add, so the model has the reason to answer `none`, and the
   executor refuses anyway.
-- The model reads text from the user. The snapshot holds numbers and the text of
-  the scaling actions of AWS, not log lines. The model can not act, so a text
+- The model reads text from the user. The snapshot holds numbers, not log lines. The model can not act, so a text
   that fools it can only make a wrong proposal that the user reads.
 - Every run costs tokens and sends a message, also when everything is fine. The
   number of model calls is the same in every run, so the cost per day is the
@@ -221,11 +209,11 @@ not lower its CPU. Action: none.
   prompt and the answer of every run stay in CloudWatch Logs.
 - The user must read the reasoning before the press. The approval covers the
   one action on the button, `add_shard` or `remove_shard`, and nothing else.
-- Two callers reach the executor: Application Auto Scaling and the button. They
-  can pass the check at the same time. `add_shard` sets the desired count of the
-  next shard to 1, so a second add of the same shard changes nothing. With a
-  maximum of 3 and a minimum of 2 only one shard can be added. With a larger
-  maximum two shards could be added inside the cooldown.
+- Two presses of the button can pass the check at the same time. `add_shard`
+  sets the desired count of the next shard to 1, so a second add of the same
+  shard changes nothing. With a maximum of 3 and a minimum of 2 only one shard
+  can be added. With a larger maximum two shards could be added inside the
+  cooldown.
 - A button is valid until the time in it. The executor checks the maximum and the
   cooldown at the press, but not whether the load is still high.
 - Removing a shard deletes its data, so its keys move first
@@ -243,8 +231,7 @@ not lower its CPU. Action: none.
   the time of a button.
 - Not checked: that the model we need is enabled in the region of the stack.
 - The stack of the ops agent depends on the autoscaling stack, because the
-  webhook invokes the executor of that stack. The autoscaling stack is not in
-  `iac/root.yaml` yet.
+  webhook invokes the executor of that stack.
 
 ## Considered options
 
@@ -464,11 +451,11 @@ not lower its CPU. Action: none.
 
 ### Who changes shards
 
-1. The webhook function and the `PATCH` function each change ECS.
-2. One executor function in the VPC that both call.
+1. The webhook function and a second function each change ECS.
+2. One executor function in the VPC that the webhook calls.
 3. The webhook function in the VPC.
 
-**Option 1: The webhook and the `PATCH` function each change ECS**
+**Option 1: The webhook and a second function each change ECS**
 
 - Pros:
   - The stack of the ops agent does not depend on the autoscaling stack.
@@ -480,7 +467,7 @@ not lower its CPU. Action: none.
   - The webhook is outside the VPC, so it can not ask the coordinator to move
     the keys, and it can not remove a shard.
 
-**Option 2: One executor function in the VPC that both call** (chosen)
+**Option 2: One executor function in the VPC that the webhook calls** (chosen)
 
 - Pros:
   - One role holds `ecs:UpdateService` for the shards. The webhook has no
@@ -489,10 +476,8 @@ not lower its CPU. Action: none.
   - The executor is in the VPC, so it reaches the coordinator to move the keys
     before it stops a shard.
 - Cons:
-  - The stack of the ops agent depends on the autoscaling stack, which is not
-    in `iac/root.yaml` yet.
-  - The executor must return the reason of a refusal next to
-    `desiredCapacity`, and the webhook needs `lambda:InvokeFunction` on it.
+  - The stack of the ops agent depends on the autoscaling stack.
+  - The webhook needs `lambda:InvokeFunction` on the executor.
 
 **Option 3: The webhook function in the VPC**
 
@@ -529,7 +514,6 @@ not lower its CPU. Action: none.
     path to `ecs:UpdateService`.
   - The executor checks the action (maximum, minimum, cooldown) at the press and
     changes exactly one shard.
-  - The same executor serves Application Auto Scaling.
 - Cons:
   - The executor and the button are ours to build.
 

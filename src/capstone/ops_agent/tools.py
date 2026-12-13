@@ -1,4 +1,4 @@
-"""Tools of the ops agent that read CloudWatch, ECS and Application Auto Scaling.
+"""Tools of the ops agent that read CloudWatch and ECS.
 
 They change nothing (the agent role has no `ecs:UpdateService`). The clients are passed in,
 so a test uses fakes.
@@ -11,18 +11,10 @@ from .. import scaling
 MAX_MINUTES = 60  # one value per minute, so a reply stays small for the model
 
 
-def coordinator_service(ecs, cluster):
-    """Name of the coordinator service. CloudFormation generates it, so it is looked up.
-
-    ponytail: matches "CoordinatorService" in the name (task 2.5: check on the deployed stack).
-    """
-    arns = ecs.list_services(cluster=cluster, maxResults=100)["serviceArns"]
-    return next(arn.split("/")[-1] for arn in arns if "CoordinatorService" in arn)
-
-
-def get_metrics(cloudwatch, ecs, cluster, metric, minutes, shard=None, now=None):
+def get_metrics(cloudwatch, cluster, coordinator_service, metric, minutes, shard=None, now=None):
     """`p99` (ms, Capstone/Latency) or `cpu` (%, maximum per minute, AWS/ECS), one `[time, value]` a minute.
 
+    `coordinator_service` is the name of the coordinator ECS service (CloudFormation generates it).
     Without `shard` it is the coordinator, with `shard` ("shard-1" or "1") the leader's p99,
     or the CPU of each of the three services of the shard. Oldest value first. A minute without data is missing, so the gap shows in the times.
     """
@@ -39,9 +31,7 @@ def get_metrics(cloudwatch, ecs, cluster, metric, minutes, shard=None, now=None)
         queries = {name: ("Capstone", "Latency", dimensions, "p99")}
     else:
         services = (
-            [f"shard-{shard_id}-{r}" for r in scaling.REPLICAS]
-            if shard
-            else [coordinator_service(ecs, cluster)]
+            [f"shard-{shard_id}-{r}" for r in scaling.REPLICAS] if shard else [coordinator_service]
         )
         queries = {
             s: ("AWS/ECS", "CPUUtilization", {"ClusterName": cluster, "ServiceName": s}, "Maximum")
@@ -84,9 +74,8 @@ def get_alarms(cloudwatch):
     ]
 
 
-def get_shard_state(ecs, autoscaling, cluster, shard_ids):
-    """Desired and running tasks per shard (3 each when it runs), the last add or removal, and the last
-    five scaling actions of Application Auto Scaling (it does not list adds of this agent)."""
+def get_shard_state(ecs, cluster, shard_ids):
+    """Desired and running tasks per shard (3 each when it runs) and the time of the last add or removal."""
     shards, starts = {}, []
     for shard_id in shard_ids:
         services = scaling.shard_services(ecs, cluster, shard_id)
@@ -96,19 +85,7 @@ def get_shard_state(ecs, autoscaling, cluster, shard_ids):
         }
         starts.append(scaling.started_at(services))
     last_add = max((t for t in starts if t), default=None)
-    activities = autoscaling.describe_scaling_activities(
-        ServiceNamespace="custom-resource", MaxResults=5
-    )["ScalingActivities"]
     return {
         "shards": shards,
         "last_add": last_add.isoformat() if last_add else None,
-        "scaling_actions": [
-            {
-                "time": a["StartTime"].isoformat(),
-                "status": a["StatusCode"],
-                "description": a["Description"],
-                "cause": a["Cause"],
-            }
-            for a in activities
-        ],
     }

@@ -4,7 +4,7 @@
 #
 # One run builds a snapshot, calls Bedrock once (no tools) and sends the report to the chat.
 # AgentFunction has no right to change a service. WebhookFunction has no right to change a
-# service and no Bedrock: on the Approve button it invokes the executor (PatchFunction of
+# service and no Bedrock: on the Approve button it invokes the executor (ExecutorFunction of
 # autoscaling.yaml), which checks the limits, adds or removes the shard and writes the result to
 # the chat.
 #
@@ -18,23 +18,22 @@ Parameters:
   ClusterName:
     Type: String
     Description: ECS cluster of the app stack
+  CoordinatorServiceName:
+    Type: String
+    Description: ECS service of the coordinator (CloudFormation generates the name), for its CPU metric
   ShardIds:
     # the same list as ShardIds of app.yaml
     Type: String
-    Default: "1,2,3"
   MaxCapacity:
     # the same value as MaxCapacity of autoscaling.yaml
     Type: Number
-    Default: 3
     Description: Most shards that the executor allows
   MinCapacity:
     # the same value as MinCapacity of autoscaling.yaml
     Type: Number
-    Default: 2
     Description: Fewest shards that the executor keeps
   Cooldown:
     Type: Number
-    Default: 300
     Description: Seconds between two changes of the number of shards
   QuietMinutes:
     # not tuned by a measurement
@@ -98,12 +97,6 @@ Resources:
               - Effect: Allow
                 Action: [ecs:DescribeServices]
                 Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service/${ClusterName}/*
-              - Effect: Allow
-                Action: [ecs:ListServices]
-                Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:cluster/${ClusterName}
-              - Effect: Allow
-                Action: [application-autoscaling:DescribeScalingActivities]
-                Resource: "*"
               # The agent writes the report to the chat, so it reads the token of the bot.
               - Effect: Allow
                 Action: ssm:GetParameter
@@ -122,6 +115,7 @@ Resources:
       Environment:
         Variables:
           CLUSTER: !Ref ClusterName
+          COORDINATOR_SERVICE: !Ref CoordinatorServiceName
           SHARD_IDS: !Ref ShardIds
           MODEL_ID: !Ref ModelId
           TOKEN_PARAM: !Ref TokenParameter
@@ -193,19 +187,13 @@ Resources:
                 Resource:
                   - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TokenParameter}
                   - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${WebhookSecretParameter}
-              # The menu reads the shards, the metrics and the scaling actions.
+              # The menu reads the shards and the metrics.
               - Effect: Allow
                 Action: [cloudwatch:GetMetricData]
                 Resource: "*"
               - Effect: Allow
                 Action: [ecs:DescribeServices]
                 Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service/${ClusterName}/*
-              - Effect: Allow
-                Action: [ecs:ListServices]
-                Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:cluster/${ClusterName}
-              - Effect: Allow
-                Action: [application-autoscaling:DescribeScalingActivities]
-                Resource: "*"
               # The webhook starts a run of the agent and the executor, and changes no service itself.
               - Effect: Allow
                 Action: lambda:InvokeFunction
@@ -227,6 +215,7 @@ Resources:
           SECRET_PARAM: !Ref WebhookSecretParameter
           ALLOWED_CHAT_IDS: !Ref ChatId
           CLUSTER: !Ref ClusterName
+          COORDINATOR_SERVICE: !Ref CoordinatorServiceName
           SHARD_IDS: !Ref ShardIds
 
   # The only route is POST /telegram, so every other path is answered 404 by the gateway.

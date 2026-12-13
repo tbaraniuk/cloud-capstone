@@ -1,8 +1,4 @@
-"""Scaling endpoint behind API Gateway: the Lambda function for `GET` (ADR-0014).
-
-Application Auto Scaling calls `GET /scalableTargetDimensions/{id}` and reads how many
-shards are wanted and how many are in the ring.
-"""
+"""The executor of the ops agent: the one function that adds or removes a shard (ADR-0015)."""
 
 import json
 import logging
@@ -23,41 +19,10 @@ def is_running(services: list[dict]) -> bool:
     return len(services) == len(REPLICAS) and all(s["desiredCount"] == 1 for s in services)
 
 
-def desired_capacity(ecs, cluster: str, shard_ids: list[str]) -> int:
-    """The number of shards whose three services have the desired count 1."""
-    return sum(is_running(shard_services(ecs, cluster, i)) for i in shard_ids)
-
-
-def actual_capacity(coordinator_url: str) -> int:
-    """The number of shards that have joined the ring."""
-    with urllib.request.urlopen(f"{coordinator_url}/get-shards", timeout=5) as response:
-        return len(json.load(response)["shards"])
-
-
-def scaling_status(desired: int, actual: int) -> str:
-    return "Successful" if desired == actual else "InProgress"
-
-
 def ecs_client():
     import boto3  # in the Lambda runtime; a test passes its own client
 
     return boto3.client("ecs")
-
-
-def get_handler(event, context, ecs=None, actual=actual_capacity):
-    ecs = ecs or ecs_client()
-    resource_id = event["pathParameters"]["id"]
-    desired = desired_capacity(ecs, os.environ["CLUSTER"], os.environ["SHARD_IDS"].split(","))
-    joined = actual(os.environ["COORDINATOR_URL"])
-    body = {
-        "actualCapacity": joined,
-        "desiredCapacity": desired,
-        "dimensionName": resource_id,
-        "resourceName": resource_id,
-        "scalingStatus": scaling_status(desired, joined),
-        "version": "1.0",
-    }
-    return {"statusCode": 200, "body": json.dumps(body)}
 
 
 def started_at(services: list[dict]) -> datetime | None:
@@ -96,8 +61,8 @@ ACTIONS = ("add_shard", "remove_shard")
 def check(action: str, running: int, maximum: int, minimum: int, last_add, now, cooldown: int):
     """The check of the executor: None if the action is allowed, else the reason to refuse.
 
-    Used for `PATCH` and for the button of the ops agent, so both share the maximum, the
-    minimum and the cooldown.
+    The maximum, the minimum and the cooldown are checked here, whatever the model or the
+    user said.
     """
     if action not in ACTIONS:
         return f"{action} is not supported"
@@ -199,32 +164,14 @@ def telegram_send():
     return telegram.Telegram(token).send
 
 
-def patch_handler(event, context, ecs=None, now=None, leave=coordinator_leave, send=None):
-    """The executor function. Two callers:
-
-    - Application Auto Scaling sends `PATCH` with `desiredCapacity`. A number above the running
-      shards adds one shard if the check allows it. A refused or other call changes nothing and
-      returns the current capacity, so the scalable target does not wait for a shard that will
-      not come. It never removes a shard.
-    - The webhook invokes it with `{"action", "chat_id"}` (an approved button). The result goes
-      to the chat.
-    """
+def executor_handler(event, context, ecs=None, now=None, leave=coordinator_leave, send=None):
+    """The executor function. The webhook invokes it with `{"action", "chat_id"}` (an approved
+    button). The result goes to the chat."""
     ecs = ecs or ecs_client()
     now = now or datetime.now(UTC)
-    if "action" in event:
-        result = execute(ecs, event["action"], now, leave)
-        try:
-            (send or telegram_send())(event["chat_id"], message(now, result))
-        except Exception:
-            logging.getLogger(__name__).exception("telegram send failed")
-        return result
-    wanted = json.loads(event["body"])["desiredCapacity"]
-    env = os.environ
-    running, _ = shard_state(ecs, env["CLUSTER"], env["SHARD_IDS"].split(","))
-    body = {"desiredCapacity": running}
-    if running < wanted <= int(env["MAX_CAPACITY"]):
-        result = execute(ecs, "add_shard", now, leave)
-        body["desiredCapacity"] = result["running"]
-        if not result["ok"]:
-            body["reason"] = result["reason"]
-    return {"statusCode": 200, "body": json.dumps(body)}
+    result = execute(ecs, event["action"], now, leave)
+    try:
+        (send or telegram_send())(event["chat_id"], message(now, result))
+    except Exception:
+        logging.getLogger(__name__).exception("telegram send failed")
+    return result

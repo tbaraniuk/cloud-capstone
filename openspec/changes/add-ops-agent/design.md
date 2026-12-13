@@ -3,8 +3,7 @@
 See proposal.md - Why. [ADR-0015](../../../adrs/0015-ops-agent.md) fixes the
 model (Bedrock), the shape (a snapshot built by code and one model call), what
 starts a run, the chat as the history, the approval by a button, and what the
-model may do. The executor is the function in `scaling.py` that `add-autoscaling`
-builds for `PATCH`
+model may do. The executor is the function in `scaling.py`
 ([ADR-0014](../../../adrs/0014-autoscaling-mechanism.md)).
 
 ## Goals / Non-Goals
@@ -13,7 +12,7 @@ builds for `PATCH`
 call, report in the chat, button, executor check, add a shard. The snapshot and
 the verdict can be tested on a laptop with a fake model and fake clients.
 
-**Non-Goals:** `rebalance`, a scale-in policy of Application Auto Scaling, a
+**Non-Goals:** `rebalance`, a scaling policy of AWS, a
 memory of the model between runs.
 
 ## Decisions
@@ -51,9 +50,8 @@ and the templates need on top of it.
   There is no Reject button: a proposal that nobody presses does nothing.
 - The executor is one Lambda function in the VPC (`scaling.py`). It has
   `ecs:UpdateService` and `ecs:DescribeServices` on the shard services, the
-  token of the bot, and a way to the coordinator. `PATCH` calls it with
-  `desiredCapacity` and adds a shard only when that number is above the running
-  shards. The webhook calls it with `{"action", "chat_id"}`. It reads the
+  token of the bot, and a way to the coordinator. The webhook calls it with
+  `{"action", "chat_id"}`. It reads the
   running shards itself, checks the maximum, the minimum and the cooldown, and
   does the action. `WebhookFunction` has no `ecs:UpdateService` and no Bedrock,
   only `lambda:InvokeFunction` on the executor.
@@ -62,8 +60,7 @@ and the templates need on top of it.
   take longer than the timeout of the webhook, so the executor writes the result
   to the chat (`HH:MM UTC`, then one line, for example `Shard 3 added. 3 of 3
   shards run. Cooldown 300 s.`). A press after the time, and a refusal, write
-  the reason the same way. The `PATCH` path has no `chat_id` and writes
-  nothing.
+  the reason the same way.
 - Removal: the executor takes the highest running shard, calls `/leave-shard` on
   the coordinator (the mirror of `/join-shard`, defined by [ADR-0018](../../../adrs/0018-rebalancing.md)),
   and only after it succeeds sets the desired count of the three services to 0.
@@ -84,11 +81,11 @@ and the templates need on top of it.
   they are not in a variable of the function. The functions are outside the VPC
   and reach Telegram directly. `AgentFunction` reads the token of the bot; the
   model has no tools, so it can not read it.
-- The menu: the command `/menu` sends the buttons Shards, Metrics and Scaling
-  actions. `callback_data` is `m:shards`, `m:metrics` or `m:actions`, and it
+- The menu: the command `/menu` sends the buttons Shards and Metrics.
+  `callback_data` is `m:shards` or `m:metrics`, and it
   passes the same `chat_id` check as the other buttons. A button runs the code
   of the snapshot in the webhook function, so its role has read access to ECS,
-  CloudWatch and Application Auto Scaling. Metrics is one line per series, so a
+  and CloudWatch. Metrics is one line per series, so a
   message stays under 4096 characters.
 
 ## Risks / Trade-offs
@@ -103,25 +100,18 @@ and the templates need on top of it.
   action every run] → the snapshot holds the limits and the last add, so the
   model has the reason to answer `none` at the maximum or inside the cooldown.
   The executor refuses anyway.
-- [The agent proposes a shard that Application Auto Scaling just added] → the
-  snapshot holds the recent scaling actions and the last add, and the cooldown
-  of the executor refuses the second add.
+- [The agent proposes a shard that was just added] → the snapshot holds the
+  last add, and the cooldown of the executor refuses the second add.
 - [A run costs tokens when everything is fine, and sends a message] → the
   message is silent. The real cost per run is measured in the verify task.
 - [The model may not be enabled in the region of the stack] → not checked in
   ADR-0015. The first task checks it before anything else is built.
-- [A refused `PATCH` changes what Application Auto Scaling sees] → how AWS
-  reacts to an error or to `Failed` is already measured in task 4.2 of
-  `add-autoscaling`. Task 3.2 here checks that a refusal inside the cooldown
-  does not leave the scalable target stuck.
 - [The executor needs the maximum and the last scaling time] → the maximum is
-  the number of the scalable target in `add-autoscaling` (3). The last scaling
-  time comes from the ECS service events of the shard services, because both
-  Application Auto Scaling and the button change a shard through ECS
-  (`UpdateService`), so one source sees both. The events are text, and ECS
-  keeps only the latest ones of a service, so task 3.4 checks that the time of
-  the last add is found and what happens when the event is gone.
-- [Two calls pass the check at the same time] → with a minimum of 2 and a
+  the length of `ShardIds` (3). The last scaling time comes from the ECS
+  service events of the shard services. The events are text, and ECS keeps only
+  the latest ones of a service, so task 3.4 checks that the time of the last add
+  is found and what happens when the event is gone.
+- [Two presses pass the check at the same time] → with a minimum of 2 and a
   maximum of 3 every pair ends in a valid state. Two adds target the same shard
   and the second changes nothing. Two removals target the same highest shard,
   and the coordinator moves its keys once. An add and a remove can not both pass:

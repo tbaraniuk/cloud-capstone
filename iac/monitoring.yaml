@@ -5,7 +5,12 @@
 # The node alarms name the roles of the app stack: the coordinator, the leader of
 # each shard, and the two followers of each shard.
 
+Transform: AWS::LanguageExtensions
+
 Parameters:
+  ShardIds:
+    # the same list as ShardIds of app.yaml
+    Type: CommaDelimitedList
   ClusterName:
     Type: String
     Description: ECS cluster of the app stack, for the CPU widget of the dashboard
@@ -117,21 +122,6 @@ Resources:
       TreatMissingData: breaching
       AlarmActions: [!Ref AlarmTopic]
 
-  Shard1LagAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      AlarmName: capstone-replication-lag-shard-1
-      Namespace: Capstone
-      MetricName: ReplicationLag
-      Dimensions: [{Name: role, Value: leader}, {Name: shard, Value: shard-1}]
-      Statistic: Maximum
-      Period: 60
-      EvaluationPeriods: !Ref Periods
-      Threshold: !Ref LagThreshold
-      ComparisonOperator: GreaterThanThreshold
-      TreatMissingData: notBreaching
-      AlarmActions: [!Ref AlarmTopic]
-
   # The two followers of a shard write the same series (same role and shard), 6 heartbeats
   # a minute each. The sum is about 12; 7 or less means one follower is down. No data: both.
   Shard2FollowersDownAlarm:
@@ -149,20 +139,26 @@ Resources:
       TreatMissingData: breaching
       AlarmActions: [!Ref AlarmTopic]
 
-  Shard2LagAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      AlarmName: capstone-replication-lag-shard-2
-      Namespace: Capstone
-      MetricName: ReplicationLag
-      Dimensions: [{Name: role, Value: leader}, {Name: shard, Value: shard-2}]
-      Statistic: Maximum
-      Period: 60
-      EvaluationPeriods: !Ref Periods
-      Threshold: !Ref LagThreshold
-      ComparisonOperator: GreaterThanThreshold
-      TreatMissingData: notBreaching
-      AlarmActions: [!Ref AlarmTopic]
+  # One lag alarm for every shard of ShardIds, also the ones that scaling starts later: a shard that
+  # runs no tasks sends no data, which is not a failure. The node-down alarms above exist only for
+  # the shards that run from the start, because a missing heartbeat is "down" there.
+  Fn::ForEach::LagAlarms:
+    - Id
+    - !Ref ShardIds
+    - Shard${Id}LagAlarm:
+        Type: AWS::CloudWatch::Alarm
+        Properties:
+          AlarmName: !Sub capstone-replication-lag-shard-${Id}
+          Namespace: Capstone
+          MetricName: ReplicationLag
+          Dimensions: [{Name: role, Value: leader}, {Name: shard, Value: !Sub "shard-${Id}"}]
+          Statistic: Maximum
+          Period: 60
+          EvaluationPeriods: !Ref Periods
+          Threshold: !Ref LagThreshold
+          ComparisonOperator: GreaterThanThreshold
+          TreatMissingData: notBreaching
+          AlarmActions: [!Ref AlarmTopic]
 
   # SEARCH finds every node, so a node that is added later appears without a change here.
   Dashboard:

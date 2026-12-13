@@ -1,11 +1,11 @@
 ## Why
 
 M5 asks for an agent that reads the alerts and the metrics and proposes an
-action with the reasoning. Application Auto Scaling scales on the p99 alarm
-([ADR-0014](../../../adrs/0014-autoscaling-mechanism.md)) and sees only what
-crossed a threshold. [ADR-0015](../../../adrs/0015-ops-agent.md) chose a
-separate ops agent that looks at the metrics on a schedule, can be asked by the
-user, and never changes the cluster itself.
+action with the reasoning. [ADR-0014](../../../adrs/0014-autoscaling-mechanism.md)
+chose this agent to decide when a shard is added or removed.
+[ADR-0015](../../../adrs/0015-ops-agent.md) chose a separate ops agent that
+looks at the metrics on a schedule, can be asked by the user, and never changes
+the cluster itself.
 
 ## What Changes
 
@@ -25,26 +25,25 @@ user, and never changes the cluster itself.
   When the user presses it, the webhook function checks the time and invokes the
   executor asynchronously. The executor writes the result to the chat. A
   proposal that is not approved is ignored.
-- The executor is one Lambda function in the VPC, in `scaling.py`, where
-  `add-autoscaling` writes `PATCH`. It reads the running shards, checks the
-  maximum, the minimum and the cooldown, adds a shard, or removes the highest
-  one after the coordinator moved its keys. `PATCH` calls it and only adds.
-  The webhook calls it with an action. It is the only code that changes the
-  number of shards.
+- The executor is one Lambda function in the VPC, in `scaling.py`. It reads
+  the running shards, checks the maximum, the minimum and the cooldown, adds a
+  shard, or removes the highest one after the coordinator moved its keys. The
+  webhook calls it with an action. It is the only code that changes the number
+  of shards.
 - A Telegram bot is the channel of the user. A webhook function behind its own
   API Gateway HTTP API accepts a request only with the secret header of
   Telegram and a `chat_id` from the allowlist. A text message goes to
   `AgentFunction` asynchronously. When it is a reply to a message of the
   agent, the text of that message goes into the prompt too.
-- The bot has a menu with the buttons Shards, Metrics and Scaling actions. A
+- The bot has a menu with the buttons Shards and Metrics. A
   button only reads and runs the code that builds the snapshot.
 - A new template `iac/ops-agent.yaml`: the schedule, the two Lambda functions,
   the HTTP API of the webhook, the SSM parameters, and the IAM roles of the
   agent (read-only plus Bedrock) and of the webhook (can invoke the executor,
   no right to change shards, no Bedrock).
 
-Out of scope: `rebalance`, a scale-in policy of Application Auto Scaling (only
-an approved `remove_shard` removes a shard), the algorithm that moves the keys
+Out of scope: `rebalance`, a scaling policy of AWS (only an approved proposal
+changes the number of shards), the algorithm that moves the keys
 ([ADR-0018](../../../adrs/0018-rebalancing.md)), a defence against text in the messages
 of the user beyond the executor checks.
 
@@ -74,9 +73,7 @@ None.
   button, and the check of an action in the executor.
 - Depends on `add-autoscaling` (the executor and the shard services, its stack
   in `root.yaml`), `add-rebalancing` (`/leave-shard` of the coordinator) and
-  `add-dashboard-alerts` (the metrics and the alarms the agent reads). It
-  changes the code of `PATCH` from `add-autoscaling`, so `add-autoscaling` is
-  implemented first.
-- Menu: the webhook function reads ECS, CloudWatch and Application Auto Scaling.
+  `add-dashboard-alerts` (the metrics and the alarms the agent reads).
+- Menu: the webhook function reads ECS and CloudWatch.
 - Cost: one model call per run, also when everything is fine, and one Telegram
   message per run.
