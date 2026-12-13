@@ -3,16 +3,16 @@
 ### Requirement: Deploy from code
 The system SHALL be deployable from the repository alone: a published image,
 then the root stack with its tag. It SHALL run one coordinator and two
-shards, each as its own ECS service with one Fargate task in the private
-subnet, with no public IP.
+shards of three replicas each, every process as its own ECS service with one
+Fargate task in the private subnet, with no public IP.
 
 #### Scenario: Fresh deploy
 - **WHEN** the image is published and the root stack is deployed with its tag
-- **THEN** one coordinator and two shards run, and both shards are registered
+- **THEN** one coordinator and six replicas run, and both shards are registered
 
 #### Scenario: New version
 - **WHEN** the root stack is deployed with a new image tag
-- **THEN** every task is replaced by one that runs the new image, the old task stops before the new one starts, and each service keeps its name
+- **THEN** every task is replaced by one that runs the new image, the old task stops before the new one starts, and each service keeps its name, and the new replica task catches up from its leader
 
 ### Requirement: Stable addresses
 The coordinator and each shard SHALL be reachable inside the VPC at a DNS
