@@ -1,0 +1,10 @@
+.git
+.venv
+.env
+*.csv
+.mypy_cache
+.pytest_cache
+.ruff_cache
+tests
+docs
+iac

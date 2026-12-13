@@ -3,7 +3,10 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /bin/uv
 
 WORKDIR /app
 
-# dependencies first: this layer is reused while the lock file is unchanged
+# no uv cache in the image
+ENV UV_NO_CACHE=1
+
+# dependencies first: cached while uv.lock is unchanged
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 
@@ -13,5 +16,8 @@ RUN uv sync --locked --no-dev --no-editable
 
 ENV PATH=/app/.venv/bin:$PATH
 
-# no CMD: the same image runs both services, the start command picks one:
-# uvicorn capstone.coordinator:app (or capstone.shard:app) --host 0.0.0.0 --port 8080
+# uid 1000 matches the EFS access point; /data is the replicas' local disk
+RUN useradd --uid 1000 --no-create-home app && mkdir /data && chown app /data
+USER app
+
+# no CMD: one image, the start command picks coordinator or shard
