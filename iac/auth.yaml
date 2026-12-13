@@ -22,7 +22,7 @@ Resources:
     Properties:
       UserPoolId: !Ref UserPool
       GenerateSecret: false
-      # hosted login: authorization code. No password flow: its token has no openid scope, so the gateway refuses it.
+      # hosted login: authorization code. No password flow: a token comes only from the hosted login.
       AllowedOAuthFlowsUserPoolClient: true
       AllowedOAuthFlows: [code]
       AllowedOAuthScopes: [openid]

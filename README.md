@@ -229,9 +229,8 @@ aws cognito-idp admin-create-user --user-pool-id <UserPoolId> --username <email>
 aws cognito-idp admin-set-user-password --user-pool-id <UserPoolId> --username <email> --password '<password>' --permanent
 ```
 
-Every route needs the scope `openid`, so the gateway takes the access token of the
-hosted login, not the `IdToken` and not the token of `initiate-auth` (it has no
-`openid`). Open the `LoginUrl` output in a browser and log in. The browser is
+A token comes only from the hosted login: the client does not allow `initiate-auth`.
+Open the `LoginUrl` output in a browser and log in. The browser is
 sent to `http://localhost/callback?code=<code>`; the page does not load, copy
 `<code>` from the address bar. Exchange it for a token (valid for one hour):
 

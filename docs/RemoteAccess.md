@@ -97,8 +97,8 @@ MCP 2/2). ECR-репозиторій і бакет створені поза с�
    екземпляри на порту 8000.
 2. **Логін.** Створено користувача в пулі, паролю задано `admin-set-user-password
    --permanent`, токен отримано `initiate-auth` з `USER_PASSWORD_AUTH`. Взято
-   `IdToken`. Після `add-ops-agent` шлюз вимагає scope `openid`, і такий токен
-   не проходить: див. «Як перевірити самому».
+   `IdToken`. Після `add-ops-agent` клієнт не дозволяє `initiate-auth`, тож
+   токен лише з hosted login: див. «Як перевірити самому».
 3. **Gateway без токена** `POST /read`: 401. З підробленим токеном: 401.
 4. **Не маршрутизовані шляхи** `/register-shard`, `/join-shard`, `/health` із
    дійсним токеном: 404. У логах координатора (`/capstone/app`, потік
@@ -139,9 +139,8 @@ aws cognito-idp admin-create-user --user-pool-id "$POOL" --username me@example.c
 aws cognito-idp admin-set-user-password --user-pool-id "$POOL" --username me@example.com --password '<ваш-пароль>' --permanent
 ```
 
-Токен. Кожен маршрут вимагає scope `openid`, тому потрібен access-токен
-hosted login, а не `IdToken` і не токен `initiate-auth` (у ньому немає
-`openid`). Відкрийте `LoginUrl` у браузері й увійдіть. Браузер перейде на
+Токен. Він лише з hosted login: клієнт не дозволяє `initiate-auth`.
+Відкрийте `LoginUrl` у браузері й увійдіть. Браузер перейде на
 `http://localhost/callback?code=<code>`, сторінка не завантажиться, скопіюйте
 `<code>` з адресного рядка (код діє один раз):
 
