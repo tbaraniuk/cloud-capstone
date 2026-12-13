@@ -35,6 +35,13 @@ user, and never changes the cluster itself.
   waiting entry sends it to the chat. A button holds the id of the entry, not
   the task token. A text message starts a tick, and only a reply to the
   question is an answer. The command `/trace` returns the trace.
+- The bot has a menu with the buttons Shards, Metrics, Scaling actions and
+  Tables. A button only reads. The first three run the code of the tools
+  `get_shard_state` and `get_metrics`. Tables calls `POST /list-tables` on the
+  API Gateway of `add-remote-access`: the bot logs in to Cognito with its own
+  app client (`client_credentials`, a scope that only `/list-tables` accepts)
+  and sends the JWT. Cognito sees the bot, and the person is still identified
+  by the `chat_id` allowlist.
 - A new template `iac/ops-agent.yaml`: the state machine, the schedule, the
   Lambda functions, the HTTP API of the webhook, the right to read the token of
   the bot, the S3 bucket for the history and the traces, and the IAM roles of
@@ -69,5 +76,12 @@ None.
   `add-dashboard-alerts` (the metrics and the alarms the agent reads). It
   changes the code of `PATCH` from `add-autoscaling`, so `add-autoscaling` is
   implemented first.
+- Menu: `iac/auth.yaml` gets a resource server with a scope and an app client
+  with a secret, and `iac/gateway.yaml` gets the new client in the audience of
+  the authorizer and the scopes on its routes. The secret of the client is a
+  SecureString in SSM Parameter Store. The webhook Lambda function gets
+  read-only rights on ECS, CloudWatch and Application Auto Scaling, and no
+  `ecs:UpdateService`. Depends on `add-remote-access` (the gateway and the
+  pool).
 - Cost: every tick costs Bedrock tokens, also when everything is fine. While a
   proposal or a question waits, there is no model call.

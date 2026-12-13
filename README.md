@@ -229,15 +229,19 @@ aws cognito-idp admin-create-user --user-pool-id <UserPoolId> --username <email>
 aws cognito-idp admin-set-user-password --user-pool-id <UserPoolId> --username <email> --password '<password>' --permanent
 ```
 
-Get a token (valid for one hour); the gateway takes the `IdToken`:
+Every route needs the scope `openid`, so the gateway takes the access token of the
+hosted login, not the `IdToken` and not the token of `initiate-auth` (it has no
+`openid`). Open the `LoginUrl` output in a browser and log in. The browser is
+sent to `http://localhost/callback?code=<code>`; the page does not load, copy
+`<code>` from the address bar. Exchange it for a token (valid for one hour):
 
 ```bash
-aws cognito-idp initiate-auth --auth-flow USER_PASSWORD_AUTH --client-id <ClientId> --auth-parameters USERNAME=<email>,PASSWORD='<password>' --query 'AuthenticationResult.IdToken' --output text
+curl -s -X POST <TokenUrl> -d grant_type=authorization_code -d client_id=<ClientId> -d redirect_uri=http://localhost/callback -d code=<code>
 ```
 
-Send it as `Authorization: Bearer <token>`. The `LoginUrl` output is the hosted
-login page; it returns a code that is exchanged for tokens at the pool's
-`/oauth2/token` endpoint.
+Send the `access_token` as `Authorization: Bearer <token>`. A code works once.
+The Telegram bot has its own client and a token with another scope, which only
+`/list-tables` accepts (`add-ops-agent`).
 
 ## Benchmark
 

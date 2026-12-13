@@ -13,50 +13,63 @@ permissions:
 jobs:
   lint-python:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           version: "0.13.8"
-      - run: uv sync --locked
-      - run: uv run ruff check
-      - run: uv run ruff format --check
+      - run: uvx pre-commit@4.7.0 run ruff-check --all-files --show-diff-on-failure
+      # the hook formats; pre-commit fails when it changes a file
+      - run: uvx pre-commit@4.7.0 run ruff-format --all-files --show-diff-on-failure
+
+  typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: "0.13.8"
+      - run: uvx pre-commit@4.7.0 run mypy --all-files
 
   lint-infra:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           version: "0.13.8"
-      - run: uv sync --locked
       # warnings do not fail: root.yaml has local TemplateURL paths (W3002)
-      - run: uv run cfn-lint --non-zero-exit-code error 'iac/**/*.yaml'
+      - run: uvx pre-commit@4.7.0 run cfn-lint --all-files
 
   secrets:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       # the whole history: a secret removed in a later commit is still in git
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           version: "0.13.8"
-      - run: uv sync --locked
-      - run: uv run pytest
+      - run: uv run --locked --no-dev --group test pytest
 
   image:
-    needs: [lint-python, lint-infra, secrets, test]
+    needs: [lint-python, typecheck, lint-infra, secrets, test]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: write
@@ -64,11 +77,39 @@ jobs:
       IMAGE: ghcr.io/${{ github.repository }}:${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t "$IMAGE" .
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      # Built into the local Docker, scanned, and only then pushed: a vulnerable
+      # image never reaches the registry. One cache scope per Dockerfile.
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha,scope=app
+          cache-to: type=gha,scope=app,mode=max
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: benchmark/Dockerfile
+          load: true
+          tags: ${{ env.IMAGE }}-benchmark
+          cache-from: type=gha,scope=benchmark
+          cache-to: type=gha,scope=benchmark,mode=max
+      # --ignore-unfixed: a CVE that has no fixed version yet is not ours to fix
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: 1
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}-benchmark
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: 1
       - if: github.event_name == 'push'
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker push "$IMAGE"
-      - run: docker build -f benchmark/Dockerfile -t "$IMAGE-benchmark" .
-      - if: github.event_name == 'push'
-        run: docker push "$IMAGE-benchmark"
+          docker push "$IMAGE-benchmark"

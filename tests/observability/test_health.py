@@ -2,9 +2,8 @@ import shutil
 
 import httpx
 import pytest
-from conftest import ShardProcesses, free_port
+from conftest import ShardProcesses, free_port, wait_for
 from fastapi.testclient import TestClient
-from test_replication import wait_for
 
 from capstone import coordinator, shard
 

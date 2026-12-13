@@ -14,12 +14,22 @@ dependencies = [
 benchmark = [
     "locust>=2.48.0",
 ]
-dev = [
+lint = [
     "cfn-lint>=1.60.0",
-    "pre-commit>=4.7.0",
-    "pytest>=9.2.0",
     "ruff>=0.17.7",
+]
+typecheck = [
+    "mypy>=2.4.1",
+]
+test = [
+    "pytest>=9.2.0",
+]
+dev = [
+    "pre-commit>=4.7.0",
     {include-group = "benchmark"},
+    {include-group = "lint"},
+    {include-group = "typecheck"},
+    {include-group = "test"},
 ]
 
 [build-system]
@@ -28,3 +38,11 @@ build-backend = "uv_build"
 
 [tool.ruff]
 line-length = 100
+
+[tool.mypy]
+files = ["src"]
+
+[[tool.mypy.overrides]]
+# the Lambda runtime provides it, it is not a dependency of the project
+module = "boto3"
+ignore_missing_imports = true

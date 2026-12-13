@@ -7,6 +7,7 @@ import re
 import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Any
 
 import httpx
 
@@ -47,6 +48,7 @@ class JsonFormatter(logging.Formatter):
         status = None
         if record.name == "uvicorn.access":
             # uvicorn: (client address, method, path, HTTP version, status code)
+            assert isinstance(record.args, tuple)
             _, method, path, _, status = record.args
             event = Event.REQUEST
             details |= {"method": method, "path": path}
@@ -59,7 +61,7 @@ class JsonFormatter(logging.Formatter):
             details["message"] = record.getMessage()
         if record.exc_info:
             details["traceback"] = self.formatException(record.exc_info)
-        line = {
+        line: dict[str, Any] = {
             "timestamp": datetime.fromtimestamp(record.created, UTC).isoformat(),
             "level": record.levelname,
             "event": event.value,
@@ -92,8 +94,9 @@ class TraceMiddleware:
 
 
 async def _send_trace_id(request: httpx.Request) -> None:
-    if trace_id.get():
-        request.headers[TRACE_HEADER] = trace_id.get()
+    current = trace_id.get()
+    if current:
+        request.headers[TRACE_HEADER] = current
 
 
 def traced_client(**kwargs) -> httpx.AsyncClient:

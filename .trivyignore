@@ -1,0 +1,6 @@
+# False positive: Trivy matches our package `capstone` 0.1.0 to the Capstone disassembler library.
+CVE-2017-6952
+
+# setuptools 70.3.0 is in a layer of the base image python:3.14-slim, not in our venv (uv.lock has no
+# setuptools). It is not used when the app runs. Remove this line when the base image has 78.1.1 or later.
+CVE-2025-47273

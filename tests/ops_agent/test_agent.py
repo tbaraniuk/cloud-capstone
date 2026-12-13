@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from capstone import agent, history
+from capstone.ops_agent import agent, history
 
 
 def call(name, **input):

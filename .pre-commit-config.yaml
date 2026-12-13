@@ -1,18 +1,26 @@
+# CI runs each hook as its own step: `pre-commit run <id> --all-files`.
+# Each hook installs only the group it needs.
 repos:
   - repo: local
     hooks:
       - id: ruff-check
         name: ruff check
-        entry: uv run ruff check
+        entry: uv run --only-group lint ruff check
         language: system
         types: [python]
       - id: ruff-format
         name: ruff format
-        entry: uv run ruff format
+        entry: uv run --only-group lint ruff format
         language: system
         types: [python]
       - id: cfn-lint
         name: cfn-lint
-        entry: uv run cfn-lint
+        entry: uv run --only-group lint cfn-lint --non-zero-exit-code error
         language: system
         files: ^iac/.*\.yaml$
+      - id: mypy
+        name: mypy
+        entry: uv run --no-dev --group typecheck mypy
+        language: system
+        types: [python]
+        pass_filenames: false

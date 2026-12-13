@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+from typing import BinaryIO
 
 SNAPSHOT = "snapshot.ndjson"
 
@@ -36,7 +37,7 @@ class Journal:
         self.entries_per_segment = entries_per_segment
         self.first = 1  # offset of the first entry of the active segment
         self.last = 0  # offset of the last entry in the journal
-        self.file = None
+        self.file: BinaryIO  # the active segment, open after `load`
 
     @property
     def full(self) -> bool:

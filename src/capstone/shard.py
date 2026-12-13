@@ -137,10 +137,11 @@ def listed_followers() -> list[str]:
 
     A follower stays listed until it stops sending requests.
     """
+    listed = accepted or []  # reports run only with a coordinator, where it is a list
     if catching_up:
-        return accepted
+        return listed
     offsets = followers.offsets()
-    return sorted(a for a, o in offsets.items() if a in accepted or o >= journal.last)
+    return sorted(a for a, o in offsets.items() if a in listed or o >= journal.last)
 
 
 async def pull(client: httpx.AsyncClient, source: str, address: str) -> None:
@@ -211,7 +212,7 @@ async def catch_up() -> None:
             known = followers.offsets()
             if len(known) == MAX_FOLLOWERS:
                 try:
-                    await pull(client, max(known, key=known.get), "")
+                    await pull(client, max(known, key=lambda a: known[a]), "")
                     catching_up = False
                 except (httpx.HTTPError, ValueError) as error:
                     logger.error(Event.CATCH_UP_FAILED, extra={"details": {"error": repr(error)}})
@@ -260,7 +261,11 @@ async def lifespan(app: FastAPI):
             if journal.last == 0 and not marker.exists():  # no snapshot and no entries
                 marker.touch()
                 sync_directory(marker.parent)
-            tasks.append(asyncio.create_task(follow(os.environ["LEADER_ADDRESS"], address)))
+            tasks.append(
+                asyncio.create_task(
+                    follow(os.environ["LEADER_ADDRESS"], os.environ["SHARD_ADDRESS"])
+                )
+            )
     name = os.environ.get("SHARD_NAME")
     if ROLE == "leader" and coordinator_url and address and name:
         joined = False
@@ -284,7 +289,9 @@ app.include_router(health_router)
 
 # (table, partition_key, sort_key) -> record; rebuilt from the journal at start
 rows: dict[tuple[str, str, str], dict[str, Any]] = {}
-journal: Journal | None = None
+# None until `lifespan` makes it, and always None when ROLE is not set. Typed as a Journal:
+# every use is on a replica path, where it exists.
+journal: Journal = None  # type: ignore[assignment]
 followers = Followers(FOLLOWER_TIMEOUT)
 marker: Path | None = None  # a follower that has not caught up answers no reads
 joined = True  # False for a leader from its start until /join-shard succeeds
@@ -360,7 +367,7 @@ def commit_locally(entry: dict) -> None:
 
 def metric_values() -> dict[str, tuple[float, str]]:
     """What the periodic line of this shard adds to the heartbeat."""
-    values = {"Rows": (len(rows), "Count")}
+    values: dict[str, tuple[float, str]] = {"Rows": (len(rows), "Count")}
     if ROLE == "leader" and journal and (offsets := followers.offsets()):
         # the greater lag of the followers it knows, in log entries
         values["ReplicationLag"] = (journal.last - min(offsets.values()), "Count")
