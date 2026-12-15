@@ -1,7 +1,30 @@
 # Deploy with `aws cloudformation package` first: it uploads the child
 # templates to S3 and rewrites TemplateURL to the S3 URL.
 
+Transform: AWS::LanguageExtensions
+
 Parameters:
+  ShardIds:
+    # all shards up to the maximum, the only place of this list; the number of ids is the maximum
+    Type: CommaDelimitedList
+    Default: "1,2,3"
+  MinCapacity:
+    # shards that run from the start; app.yaml (ShardDesiredCount) must give 1 task to the same shards
+    Type: Number
+    Default: 2
+  Cooldown:
+    Type: Number
+    Default: 300
+    Description: Seconds between two changes of the number of shards
+  QuietMinutes:
+    # one value for the quiet alarm (monitoring.yaml) and for the agent (ops-agent.yaml); not tuned by a measurement
+    Type: Number
+    Default: 30
+    Description: Minutes that the p99 must stay low before a shard is removed
+  QuietP99Ms:
+    Type: Number
+    Default: 200
+    Description: The p99 of the coordinator in ms that counts as low
   ImageRepository:
     Type: String
     Default: ghcr.io/tbaraniuk/cloud-capstone
@@ -31,6 +54,7 @@ Resources:
         VpcId: !GetAtt Network.Outputs.VpcId
         PrivateSubnetId: !GetAtt Network.Outputs.PrivateSubnetAId
         PrivateSubnetBId: !GetAtt Network.Outputs.PrivateSubnetBId
+        ShardIds: !Join [",", !Ref ShardIds]
         ImageRepository: !Ref ImageRepository
         ImageDigest: !Ref ImageDigest
         ImageTag: !Ref ImageTag
@@ -71,7 +95,9 @@ Resources:
       FromPort: 8000
       ToPort: 8000
 
-  # The policy becomes an action of the p99 alarm in monitoring.yaml (add-autoscaling task 4.2).
+  # The executor that changes the shards: the alarms of monitoring.yaml (through the SNS topic) and the
+  # ops agent invoke it. The topic ARN goes this way only (monitoring does not need the executor),
+  # so the stacks have no cycle.
   Autoscaling:
     Type: AWS::CloudFormation::Stack
     Properties:
@@ -82,16 +108,26 @@ Resources:
         ClusterName: !GetAtt App.Outputs.ClusterName
         CoordinatorUrl: !GetAtt App.Outputs.CoordinatorUrl
         CoordinatorSecurityGroupId: !GetAtt App.Outputs.CoordinatorSecurityGroupId
+        ShardIds: !Join [",", !Ref ShardIds]
+        MinCapacity: !Ref MinCapacity
+        MaxCapacity:
+          Fn::Length: !Ref ShardIds
+        Cooldown: !Ref Cooldown
+        AlarmTopicArn: !GetAtt Monitoring.Outputs.AlarmTopicArn
+        ChatId: !Ref ChatId
 
   Monitoring:
     Type: AWS::CloudFormation::Stack
     Properties:
       TemplateURL: monitoring.yaml
       Parameters:
+        ShardIds: !Join [",", !Ref ShardIds]
         ClusterName: !GetAtt App.Outputs.ClusterName
         ApiId: !GetAtt Gateway.Outputs.ApiId
         UserPoolId: !GetAtt Auth.Outputs.UserPoolId
         ClientId: !GetAtt Auth.Outputs.ClientId
+        QuietMinutes: !Ref QuietMinutes
+        QuietP99Ms: !Ref QuietP99Ms
 
   # Before the deploy, two SecureString parameters must exist (see ops-agent.yaml).
   OpsAgent:
@@ -100,8 +136,16 @@ Resources:
       TemplateURL: ops-agent.yaml
       Parameters:
         ClusterName: !GetAtt App.Outputs.ClusterName
+        CoordinatorServiceName: !GetAtt App.Outputs.CoordinatorServiceName
+        ShardIds: !Join [",", !Ref ShardIds]
+        MinCapacity: !Ref MinCapacity
+        MaxCapacity:
+          Fn::Length: !Ref ShardIds
+        Cooldown: !Ref Cooldown
         ModelId: !Ref ModelId
         ChatId: !Ref ChatId
+        QuietMinutes: !Ref QuietMinutes
+        QuietP99Ms: !Ref QuietP99Ms
         ExecutorFunctionArn: !GetAtt Autoscaling.Outputs.ExecutorFunctionArn
 
 Outputs:

@@ -103,11 +103,10 @@ def _menu_from_env():
     env = os.environ
     cluster, shard_ids = env["CLUSTER"], env["SHARD_IDS"].split(",")
     cloudwatch, ecs = boto3.client("cloudwatch"), boto3.client("ecs")
-    autoscaling = boto3.client("application-autoscaling")
     return lambda kind: menu_module.text(
         kind,
-        lambda: tools.get_shard_state(ecs, autoscaling, cluster, shard_ids),
-        lambda **a: tools.get_metrics(cloudwatch, ecs, cluster, **a),
+        lambda: tools.get_shard_state(ecs, cluster, shard_ids),
+        lambda **a: tools.get_metrics(cloudwatch, cluster, env["COORDINATOR_SERVICE"], **a),
     )
 
 

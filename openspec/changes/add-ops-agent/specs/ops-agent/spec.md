@@ -22,8 +22,7 @@ the bot. One run SHALL make one call to the model.
 Before the call, the code SHALL build a snapshot and put it in the prompt. The
 snapshot SHALL hold the p99 latency and the CPU of the coordinator and of each
 shard, one value per minute with its timestamp; the state and the threshold of the alarms; the
-shards with their desired and running counts; the recent scaling actions of
-Application Auto Scaling; the minimum and the maximum number of shards, the
+shards with their desired and running counts; the minimum and the maximum number of shards, the
 cooldown and the time of the last add; and the current time. The model SHALL have no tools.
 
 #### Scenario: A minute without data
@@ -126,7 +125,7 @@ allowlist.
 - **THEN** the webhook does nothing and no shard changes
 
 ### Requirement: Menu of the bot
-The bot SHALL have a menu with the buttons Shards, Metrics and Scaling actions,
+The bot SHALL have a menu with the buttons Shards and Metrics,
 and a button SHALL only read. The webhook SHALL act on a button of the menu only
 for a `chat_id` in the allowlist.
 
@@ -144,8 +143,7 @@ for a `chat_id` in the allowlist.
 
 ### Requirement: Executor
 One function, the executor, SHALL be the only code that changes the number of
-running shards. The webhook SHALL call it with an action and a `chat_id`, and
-`PATCH` of the scaling endpoint SHALL call it with a `desiredCapacity`. The
+running shards. The webhook SHALL call it with an action and a `chat_id`. The
 executor SHALL read the running shards when it runs and SHALL NOT take their
 number from the caller.
 
@@ -185,7 +183,8 @@ The executor SHALL remove the highest running shard. It SHALL first ask the
 coordinator to move the keys of that shard to the other shards, and only after
 that stop the three services of the shard. During the move, reads SHALL continue
 and writes SHALL wait. There SHALL be no scale-in policy of Application Auto
-Scaling: only an approved `remove_shard` removes a shard.
+Scaling. A shard is removed by an approved `remove_shard` or by the quiet
+alarm of `add-autoscaling`, both through the same executor checks.
 
 #### Scenario: Keys move first
 - **WHEN** the executor removes a shard
@@ -199,26 +198,11 @@ Scaling: only an approved `remove_shard` removes a shard.
 - **WHEN** a client reads a key while the keys of the shard move
 - **THEN** the read is answered
 
-### Requirement: Same checks for Application Auto Scaling
-`PATCH` of the scaling endpoint SHALL call the same executor and apply the same
-checks as the button. A `PATCH` with a `desiredCapacity` that is not above the
-running shards SHALL change nothing. A shard added by the button and a shard
-added by Application Auto Scaling SHALL count in the same cooldown.
+### Requirement: Cooldown covers every change
+A shard added and a shard removed SHALL count in the same cooldown.
 
-#### Scenario: PATCH above the maximum
-- **WHEN** Application Auto Scaling calls `PATCH` with a `desiredCapacity` above the maximum
-- **THEN** the executor refuses it and no service changes
-
-#### Scenario: PATCH not above the running shards
-- **WHEN** Application Auto Scaling calls `PATCH` with a `desiredCapacity` below the running shards
-- **THEN** no shard is removed
-
-#### Scenario: Button adds, then the alarm fires
-- **WHEN** an approved proposal added a shard and the p99 alarm calls `PATCH` inside the cooldown
-- **THEN** the executor refuses the `PATCH`
-
-#### Scenario: Alarm adds, then the user approves
-- **WHEN** `PATCH` added a shard and the user presses Approve inside the cooldown
+#### Scenario: Add, then remove
+- **WHEN** an approved proposal added a shard and the user presses Approve of a `remove_shard` inside the cooldown
 - **THEN** the executor refuses the action
 
 ### Requirement: Rights
@@ -236,9 +220,8 @@ the executor SHALL change the number of running shards.
 
 ### Requirement: Model not available
 If the model can not be called, the run SHALL make no proposal and SHALL send a
-message with a notification to the chat. Scaling by Application Auto Scaling
-SHALL NOT depend on the model.
+message with a notification to the chat.
 
 #### Scenario: Bedrock error
 - **WHEN** the call to the model fails
-- **THEN** the run ends with no proposal, the chat gets a message that the model is not available, and the p99 alarm still adds shards
+- **THEN** the run ends with no proposal, the chat gets a message that the model is not available

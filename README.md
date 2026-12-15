@@ -27,7 +27,7 @@ The stack runs in eu-north-1 on ECS Fargate: one coordinator, two shards (and
 their replicas), one EFS file system for the coordinator, Cloud Map names
 like `coordinator.capstone.local`. A third shard is defined with no tasks
 (ADR-0014). Users reach the stack through an API Gateway with a Cognito
-login, and an MCP server runs as a service of two tasks (ADR-0016). The
+login, and an MCP server runs as a service of one task (ADR-0016). The
 deploy runs only from GitHub.
 
 1. Push to `main`. CI builds the image and pushes it to ghcr.io under the
@@ -229,9 +229,8 @@ aws cognito-idp admin-create-user --user-pool-id <UserPoolId> --username <email>
 aws cognito-idp admin-set-user-password --user-pool-id <UserPoolId> --username <email> --password '<password>' --permanent
 ```
 
-Every route needs the scope `openid`, so the gateway takes the access token of the
-hosted login, not the `IdToken` and not the token of `initiate-auth` (it has no
-`openid`). Open the `LoginUrl` output in a browser and log in. The browser is
+A token comes only from the hosted login: the client does not allow `initiate-auth`.
+Open the `LoginUrl` output in a browser and log in. The browser is
 sent to `http://localhost/callback?code=<code>`; the page does not load, copy
 `<code>` from the address bar. Exchange it for a token (valid for one hour):
 

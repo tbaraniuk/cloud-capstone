@@ -159,6 +159,24 @@ def test_join_moves_rows_and_registering_again_changes_nothing(new_shard, shard_
     assert_each_row_on_its_owner(shard_client, [first, second], records())
 
 
+def test_join_reads_each_old_shard_once(new_shard, monkeypatch):
+    first, second, third = new_shard("a"), new_shard("b"), new_shard("c")
+    assert register(first) == 200 and register(second) == 200
+    for record in records().values():
+        create(record)
+    scanned = []
+    scan = coordinator.scan
+
+    def counting_scan(http, address):
+        scanned.append(address)
+        return scan(http, address)
+
+    monkeypatch.setattr(coordinator, "scan", counting_scan)
+    assert register(third) == 200
+    # the writes wait for every scan, so each old shard is read once, the new one once
+    assert sorted(scanned) == sorted([first.leader, second.leader, third.leader])
+
+
 def test_stale_copies_are_not_brought_back(new_shard, shard_client):
     first, second, third = new_shard("a"), new_shard("b"), new_shard("c")
     assert register(first) == 200 and register(second) == 200

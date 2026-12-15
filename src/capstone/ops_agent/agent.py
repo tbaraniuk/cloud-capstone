@@ -69,7 +69,6 @@ def build_snapshot(
         "metrics": metrics,
         "alarms": get_alarms(),
         "shards": state["shards"],
-        "scaling_actions": state["scaling_actions"],
         "limits": {
             "running": sum(1 for s in state["shards"].values() if s["running"]),
             "minimum": minimum,
@@ -164,7 +163,6 @@ def agent_handler(event, context):
     env = os.environ
     cluster, shard_ids = env["CLUSTER"], env["SHARD_IDS"].split(",")
     cloudwatch, ecs = boto3.client("cloudwatch"), boto3.client("ecs")
-    autoscaling = boto3.client("application-autoscaling")
     # the read timeout is shorter than the timeout of the function: a slow model is a message
     bedrock = boto3.client(
         "bedrock-runtime", config=Config(read_timeout=30, retries={"max_attempts": 1})
@@ -173,8 +171,8 @@ def agent_handler(event, context):
     def snapshot(now):
         return build_snapshot(
             now,
-            lambda **a: tools.get_metrics(cloudwatch, ecs, cluster, **a),
-            lambda: tools.get_shard_state(ecs, autoscaling, cluster, shard_ids),
+            lambda **a: tools.get_metrics(cloudwatch, cluster, env["COORDINATOR_SERVICE"], **a),
+            lambda: tools.get_shard_state(ecs, cluster, shard_ids),
             lambda: tools.get_alarms(cloudwatch),
             shard_ids,
             int(env["MIN_CAPACITY"]),

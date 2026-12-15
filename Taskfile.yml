@@ -4,4 +4,5 @@ tasks:
   lint:
     desc: Lint the CloudFormation templates
     cmds:
-      - uv run cfn-lint 'iac/**/*.yaml'
+      # tracked files only: a locally generated iac/packaged.yaml is ignored by git
+      - uv run cfn-lint $(git ls-files 'iac/*.yaml')
